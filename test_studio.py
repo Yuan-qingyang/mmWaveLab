@@ -1,0 +1,151 @@
+"""Headless Qt interaction checks with the synthetic recording."""
+from time import monotonic
+import json
+import unittest
+
+import numpy as np
+from studio import Studio, W
+from mmwavelab.editor import Library
+from mmwavelab.theme import C, Qt, P, G
+
+if C.qVersion().startswith("6"):
+    from PySide6.QtTest import QTest
+else:
+    from PyQt5.QtTest import QTest
+
+
+class DesktopTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = W.QApplication.instance() or W.QApplication([])
+        cls.app.setStyle("Fusion")
+
+    def setUp(self):
+        self.w = Studio()
+        self.w.setAttribute(Qt.WA_DontShowOnScreen)
+        self.w.show()
+        self.addCleanup(self.w.close)
+        self.wait()
+
+    def wait(self, ms=45):
+        start = monotonic()
+        while monotonic() - start < ms / 1000 or self.w.pending or self.w.job is not None:
+            QTest.qWait(10)
+            if monotonic() - start > 6:
+                self.fail("Worker timeout")
+        self.app.processEvents()
+
+    def drag(self, widget, start, end):
+        QTest.mousePress(widget, Qt.LeftButton, pos=start.toPoint())
+        # Qt's native mouseMove may not be delivered to a hidden window.
+        p = P(end)
+        args = (C.QEvent.MouseMove, p, p, p, Qt.NoButton, Qt.LeftButton, Qt.NoModifier)
+        self.app.sendEvent(widget, G.QMouseEvent(*args))
+        QTest.mouseRelease(widget, Qt.LeftButton, pos=end.toPoint())
+        self.wait()
+
+    def test_list_drag_and_undo(self):
+        w = self.w
+        self.assertEqual(w.pos, 199)
+        self.drag(w.flow, w.flow.rows[5].center(), w.flow.rows[4].center() - P(0, 13))
+        self.assertEqual(w.pipe.nodes[4].parent, 5)
+        w.undo_btn.click()
+        self.assertEqual(w.pipe.nodes[4].parent, 3)
+        w.redo_btn.click()
+        self.assertEqual(w.pipe.nodes[4].parent, 5)
+        w.power.click()
+        self.assertFalse(w.pipe.nodes[5].enabled)
+        w.add("hampel", branch=True)
+        w.pin(0, w.selected)
+        w.delete.click()
+        self.wait()
+        self.assertEqual(w.pins[0], 5)
+
+    def test_rewire(self):
+        w = self.w
+        w.tabs[1].click()
+        self.wait()
+        c = w.canvas
+
+        def port(i, out):
+            return c.port(i, out) * c.zoom + c.pan
+
+        self.drag(c, port(2, True), port(5, False))
+        self.assertEqual(w.pipe.nodes[5].parent, 2)
+        self.assertEqual(w.pipe.nodes[6].parent, 5)
+        old = c.positions[4]
+        center = c.rect_for(4).center() * c.zoom + c.pan
+        self.drag(c, center, center + P(20, 14))
+        self.assertNotEqual(c.positions[4], old)
+        state = json.loads(json.dumps(w.snapshot()))
+        w.tabs[2].click()
+        w.tabs[0].click()
+        w.restore(state)
+        self.assertEqual(state, w.snapshot())
+
+    def test_slider_linked_plots(self):
+        w = self.w
+        first = w.scopes.data[1].copy()
+        w.sliders["lo"].setValue(109)
+        self.wait()
+        self.assertEqual(w.pipe.nodes[6].params["lo"], 1.1)
+        self.assertFalse(np.allclose(first, w.scopes.data[1]))
+        w.selectors[0].setCurrentIndex(1)
+        self.wait()
+        self.assertEqual(w.pins[0], 2)
+        r = w.scopes.plots[3]
+        QTest.mouseClick(w.scopes, Qt.LeftButton, pos=r.center().toPoint())
+        self.wait()
+        self.assertIn(w.scopes.bin, (9, 10))
+        self.assertEqual(w.selected, 1)
+        QTest.mouseClick(
+            w.scopes, Qt.LeftButton, pos=(w.scopes.boxes[1].topRight() + P(-22, 19)).toPoint()
+        )
+        self.assertEqual(w.scopes.focused, 1)
+        w.escape()
+        self.assertIsNone(w.scopes.focused)
+
+    def test_seek_and_play(self):
+        w = self.w
+        w.scrub(0)
+        self.wait()
+        self.assertEqual(len(w.scopes.data[0]), 1)
+        w.go.click()
+        QTest.qWait(320)
+        w.go.click()
+        self.wait()
+        self.assertGreater(w.pos, 1)
+        for i in [88, 333, 500, 15, 900]:
+            w.seek.setValue(i)
+            QTest.qWait(6)
+        self.wait()
+        self.assertAlmostEqual(w.scopes.stop, 900 * 0.05)
+        self.assertEqual(len(w.scopes.data[1]), 200)
+
+    def test_search_and_insert(self):
+        w = self.w
+        dlg = Library(w)
+        dlg.search.setText("median")
+        dlg.set_branch(1)
+        dlg.choose_first()
+        self.assertEqual(dlg.choice, "median")
+        self.assertTrue(dlg.branch)
+        w.select(3)
+        w.add(dlg.choice, dlg.branch)
+        self.wait()
+        self.assertEqual(w.pipe.children(3), [4, 5, 7])
+        w.undo()
+        self.assertEqual(w.pipe.children(3), [4, 5])
+
+    def test_ab_example(self):
+        from pathlib import Path
+
+        w = self.w
+        path = Path(__file__).parent / "examples" / "phase_difference.json"
+        w.restore(json.loads(path.read_text(encoding="utf8")))
+        self.wait()
+        self.assertFalse(np.allclose(*w.scopes.data))
+        w.select(5)
+        w.toggle()
+        self.wait()
+        np.testing.assert_allclose(*w.scopes.data)

@@ -1,0 +1,774 @@
+"""Desktop workspace. GUI changes are transactional and never run the DSP on Qt's thread."""
+from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from time import perf_counter
+import json
+import numpy as np
+from .adc import FrontEnd, PERIOD
+from .plugins import SOURCES, EXPORTERS, filters
+from .theme import (
+    Qt,
+    P,
+    C,
+    G,
+    W,
+    Shortcut,
+    INK,
+    DIM,
+    A,
+    B,
+    BLUE,
+    STYLE,
+    icon,
+    label,
+    button,
+    layout,
+    panel,
+    Combo,
+    Slider,
+)
+from .pipeline import Pipeline, OPS, FILTERS, FS
+from .charts import Scopes, Response
+from .editor import ListView, Canvas, Library, tint
+
+
+class Recording:
+    """Worker-owned bounded range-profile cache, keyed by the frame index."""
+
+    def __init__(self, path, backend="auto"):
+        self.path = path
+        self.op = FrontEnd(backend)
+        self.cache = OrderedDict()
+        ext = path.suffix.lower() if path else ""
+        if ext not in SOURCES or (path and not ext):
+            raise ValueError("Unsupported source")
+        self.title, opener = SOURCES[ext]
+        self.count, self.reader = opener(path, self.op)
+        if type(self.count) is not int or not 0 < self.count < 2**31:
+            raise ValueError("Invalid frame count")
+
+    def read(self, i):
+        z = np.asarray(self.reader(i))
+        if z.shape != (12, 20) or not np.iscomplexobj(z) or not np.isfinite(z).all():
+            raise ValueError("Expected finite complex 12 x 20 frame")
+        return z.copy()
+
+    def run(self, pipe, pos, seconds, cancel):
+        rows = []
+        for i in range(max(0, pos - 599), pos + 1):
+            if cancel():
+                return
+            if i not in self.cache:
+                self.cache[i] = self.read(i)
+                if len(self.cache) > 1200:
+                    self.cache.popitem(last=False)
+            rows.append(self.cache[i])
+        cube = np.stack(rows)
+        start = perf_counter()
+        out = pipe.evaluate(cube)
+        return out, cube, pos, seconds, 1000 * (perf_counter() - start)
+
+
+class Studio(W.QWidget):
+    def __init__(self, path=None):
+        super().__init__()
+        self.setObjectName("main")
+        self.setStyleSheet(STYLE)
+        self.setWindowIcon(icon("wave", A, 32))
+        self.setWindowTitle("mmWaveLab   /   信号分析工作台")
+        self.resize(1490, 920)
+        self.setMinimumSize(1100, 700)
+        self.source = Recording(path)
+        self.pipe = Pipeline()
+        self.selected = 6
+        self.pins = [4, 6]
+        self.past = []
+        self.future = []
+        self.pos = min(199, self.source.count - 1)
+        self.pool = ThreadPoolExecutor(max_workers=1)
+        self.job = None
+        self.rev = 0
+        self.pending = False
+        self.playing = False
+        self.mode = 0
+        self.last_edit = None
+        root = layout(self, gap=0)
+        self.header(root)
+        wrap = layout(margin=(14, 12, 14, 8), gap=10)
+        root.addLayout(wrap, 1)
+        body = layout(horizontal=True, gap=11)
+        wrap.addLayout(body, 1)
+        self.left = panel()
+        body.addWidget(self.left)
+        self.build_list()
+        middle = layout(gap=8)
+        body.addLayout(middle, 1)
+        self.build_center(middle)
+        self.right = panel()
+        body.addWidget(self.right)
+        self.build_inspector()
+        self.transport(wrap)
+        self.refresh()
+        self.set_mode(0)
+        self.timer = C.QTimer(self)
+        self.timer.setTimerType(Qt.PreciseTimer)
+        self.timer.timeout.connect(self.tick)
+        self.timer.start(8)
+        self.hotkeys = []
+        for key, fn in [
+            ("Ctrl+Z", self.undo),
+            ("Ctrl+Y", self.redo),
+            ("Ctrl+S", self.save),
+            ("Ctrl+O", self.load),
+            ("Ctrl+K", self.library),
+            ("Space", self.toggle_play),
+            ("Esc", self.escape),
+        ]:
+            sc = Shortcut(G.QKeySequence(key), self)
+            sc.activated.connect(fn)
+            self.hotkeys.append(sc)
+
+    def header(self, root):
+        bar = panel("bar")
+        root.addWidget(bar)
+        row = layout(bar, True, (20, 10, 18, 10), 6)
+        logo = label("")
+        logo.setPixmap(icon("wave", A, 32).pixmap(32, 32))
+        row.addWidget(logo)
+        row.addWidget(label("mmWaveLab", 20, INK, True))
+        row.addSpacing(24)
+        self.tabs = []
+        for j, (name, s) in enumerate([("list", "工作台"), ("graph", "节点画布"), ("monitor", "监视器")]):
+            b = button(name, s, " " + s, lambda j=j: self.set_mode(j))
+            b.setCheckable(True)
+            self.tabs.append(b)
+            row.addWidget(b)
+        row.addStretch()
+        self.undo_btn = button("undo", "撤销  Ctrl+Z", slot=self.undo)
+        self.redo_btn = button("redo", "重做  Ctrl+Y", slot=self.redo)
+        row.addWidget(self.undo_btn)
+        row.addWidget(self.redo_btn)
+        row.addWidget(button("spectrum", "导出当前两路信号", " 导出", self.export_data))
+        row.addSpacing(8)
+        row.addWidget(button("folder", "打开流程配置  Ctrl+O", " 打开流程", self.load))
+        row.addWidget(button("save", "保存流程与观测配置  Ctrl+S", " 保存流程", self.save, "solid", A))
+
+    def build_list(self):
+        box = layout(self.left, margin=(1, 13, 1, 10), gap=7)
+        h = layout(horizontal=True, margin=(14, 0, 10, 0))
+        h.addWidget(label("算法编排", 16, INK, True))
+        h.addStretch()
+        h.addWidget(button("plus", "打开算法库  Ctrl+K", " 添加", self.library, "solid", A))
+        box.addLayout(h)
+        self.flow = ListView(self)
+        sc = W.QScrollArea()
+        sc.setWidgetResizable(True)
+        sc.setWidget(self.flow)
+        self.flow_scroll = sc
+        self.flow.setAutoFillBackground(False)
+        sc.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        box.addWidget(sc, 1)
+        self.quick = W.QWidget()
+        q = layout(self.quick, margin=(10, 0, 10, 5), gap=6)
+        q.addWidget(label("插入到选中节点之后", 12, DIM))
+        for pair in [("mean", "band"), ("hampel", "median")]:
+            row = layout(horizontal=True, gap=6)
+            for k in pair:
+                title, glyph, _ = OPS[k]
+                b = button(
+                    glyph,
+                    "插入 " + title,
+                    " " + ("Hampel" if k == "hampel" else title),
+                    lambda k=k: self.add(k),
+                    "solid",
+                    BLUE,
+                )
+                b.setStyleSheet("font-size:12px;padding:3px 4px")
+                row.addWidget(b, 1)
+            q.addLayout(row)
+        box.addWidget(self.quick)
+        box.addWidget(panel("line"))
+        hint = label("拖动排序   ·   右键分支   ·   开关旁路", 11, DIM)
+        hint.setAlignment(Qt.AlignCenter)
+        box.addWidget(hint)
+
+    def build_center(self, box):
+        h = layout(horizontal=True, gap=7)
+        self.selectors = []
+        for j, c in enumerate((A, B)):
+            h.addWidget(label("AB"[j], 15, c, True))
+            sel = Combo()
+            sel.setMaximumWidth(190)
+            sel.setMinimumWidth(100)
+            sel.currentIndexChanged.connect(lambda index, j=j: self.pick(j, index))
+            self.selectors.append(sel)
+            h.addWidget(sel, 1)
+            h.addSpacing(4)
+        h.addStretch()
+        self.window = Combo(["5 s", "10 s", "20 s", "30 s"], 1)
+        self.window.setFixedWidth(77)
+        self.window.setToolTip("观测窗口长度，滚动时最多使用最近 600 帧计算")
+        self.window.currentIndexChanged.connect(lambda: self.request())
+        h.addWidget(label("窗口", 12, DIM))
+        h.addWidget(self.window)
+        box.addLayout(h)
+        self.split = W.QSplitter(Qt.Vertical)
+        self.split.setChildrenCollapsible(False)
+        self.split.setHandleWidth(9)
+        box.addWidget(self.split, 1)
+        self.graphbar = panel()
+        g = layout(self.graphbar, margin=(1, 5, 1, 2), gap=4)
+        toolbar = layout(horizontal=True, margin=(11, 0, 9, 0))
+        toolbar.addWidget(label("处理流程", 14, INK, True))
+        toolbar.addWidget(label("拖动端口连线  ·  滚轮缩放", 11, DIM))
+        toolbar.addStretch()
+        toolbar.addWidget(button("graph", "按拓扑排列", " 自动布局", lambda: self.canvas.arrange()))
+        toolbar.addWidget(button("expand", "适应画布", slot=lambda: self.canvas.fit()))
+        toolbar.addWidget(button("plus", "打开算法库  Ctrl+K", " 添加", self.library, "solid", A))
+        g.addLayout(toolbar)
+        self.canvas = Canvas(self)
+        g.addWidget(self.canvas, 1)
+        self.split.addWidget(self.graphbar)
+        self.scopes = Scopes(self)
+        self.split.addWidget(self.scopes)
+
+    def build_inspector(self):
+        box = layout(self.right, margin=(15, 13, 15, 12), gap=9)
+        h = layout(horizontal=True)
+        h.addWidget(label("节点参数", 16, INK, True))
+        h.addStretch()
+        self.power = button("power", "启用 / 旁路", slot=self.toggle, color=A)
+        self.power.setCheckable(True)
+        h.addWidget(self.power)
+        h.addWidget(button("more", "节点操作", slot=self.menu))
+        box.addLayout(h)
+        box.addWidget(panel("line"))
+        self.params = W.QScrollArea()
+        self.params.setWidgetResizable(True)
+        self.params.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        box.addWidget(self.params, 1)
+        box.addWidget(panel("line"))
+        box.addWidget(label("将此节点输出送到", 12, DIM))
+        row = layout(horizontal=True)
+        self.pinbuttons = []
+        for j, color in enumerate((A, B)):
+            btn = button(
+                "wave",
+                "指定观测通道",
+                " 观测 " + "AB"[j],
+                lambda j=j: self.pin(j, self.selected),
+                "solid",
+                color,
+            )
+            btn.setCheckable(True)
+            row.addWidget(btn)
+            self.pinbuttons.append(btn)
+        box.addLayout(row)
+        self.delete = button("trash", "移除节点并接回上下游", " 移除节点", self.remove, "flat", B)
+        box.addWidget(self.delete)
+
+    def transport(self, box):
+        foot = panel()
+        box.addWidget(foot)
+        h = layout(foot, True, (14, 11, 14, 11), 8)
+        self.filebtn = button("folder", "打开信号文件", slot=self.open_adc, color=BLUE)
+        h.addWidget(self.filebtn)
+        self.filename = label("", 12, INK, True)
+        h.addWidget(self.filename)
+        h.addSpacing(12)
+        h.addWidget(button("prev", "上一帧", slot=lambda: self.step(-1)))
+        self.go = button("play", "播放 / 暂停  Space", " 播放", self.toggle_play, "primary", "#082b26")
+        self.go.setFixedWidth(82)
+        h.addWidget(self.go)
+        h.addWidget(button("next", "下一帧", slot=lambda: self.step(1)))
+        self.clock = label("", 14, A, True, True)
+        self.clock.setMinimumWidth(73)
+        h.addWidget(self.clock)
+        self.seek = Slider(0, self.source.count - 1, self.pos)
+        self.seek.valueChanged.connect(self.scrub)
+        h.addWidget(self.seek, 1)
+        self.end = label("", 13, DIM, False, True)
+        h.addWidget(self.end)
+        self.speed = Combo(["0.5 ×", "1.0 ×", "2.0 ×", "4.0 ×"], 1)
+        self.speed.setFixedWidth(84)
+        h.addWidget(self.speed)
+        self.backend = Combo(["NumPy + SciPy", "C++ + SciPy"], int(self.source.op.backend == "cpp"))
+        self.has_cpp = bool(self.backend.currentIndex())
+        if not self.has_cpp:
+            self.backend.model().item(1).setEnabled(False)
+        self.backend.setFixedWidth(150)
+        self.backend.currentIndexChanged.connect(self.change_backend)
+        h.addWidget(self.backend)
+        info = layout(horizontal=True, margin=(3, 0, 3, 0))
+        self.status = label("", 12, A, True)
+        info.addWidget(self.status)
+        self.frame = label("", 12, DIM)
+        info.addWidget(self.frame)
+        info.addStretch()
+        self.tip = label("", 12, DIM)
+        info.addWidget(self.tip)
+        info.addStretch()
+        self.delay = label("", 12, DIM)
+        self.delay.setMinimumWidth(200)
+        self.delay.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        info.addWidget(self.delay)
+        box.addLayout(info)
+        self.set_source()
+
+    def resizeEvent(self, e):
+        width = self.width()
+        self.quick.setVisible(self.height() >= 845)
+        self.left.setFixedWidth(min(294, max(242, int(width * 0.2))))
+        self.right.setFixedWidth(min(286, max(246, int(width * 0.195))))
+        super().resizeEvent(e)
+
+    def set_source(self):
+        src = self.source
+        self.filename.setText(src.title + " / " + src.path.name[:20] if src.path else "模拟信号")
+        self.filename.setToolTip(str(src.path) if src.path else "未加载 ADC，使用模拟信号")
+        self.end.setText(f"{(src.count-1)*PERIOD:.2f} s")
+        self.seek.setMaximum(src.count - 1)
+        self.pos = min(self.pos, src.count - 1)
+        self.scopes.data = None
+        self.request()
+
+    def change_backend(self, index):
+        self.source = Recording(self.source.path, ("numpy", "cpp")[index])
+        self.set_source()
+
+    def export_data(self):
+        self.pause()
+        if self.scopes.data is None or self.pending or self.job is not None:
+            self.warn("请等待计算完成后再导出")
+            return
+        a, b = [x.copy() for x in self.scopes.data]
+        t = self.scopes.start + np.arange(len(a)) * PERIOD
+        name, fmt = W.QFileDialog.getSaveFileName(self, "导出观测数据", "signals", filters(EXPORTERS))
+        if name:
+            try:
+                path = Path(name)
+                if not path.suffix:
+                    path = path.with_suffix(fmt.rsplit("*", 1)[-1][:-1])
+                    if path.exists():
+                        raise ValueError("同名文件已存在，请选择其他名称")
+                if self.source.path and path.resolve() == self.source.path.resolve():
+                    raise ValueError("不能覆盖输入文件")
+                EXPORTERS[path.suffix.lower()][1](path, t, a, b)
+                self.tip.setText("已导出观测窗口")
+            except Exception as exc:
+                self.warn(str(exc))
+
+    def open_adc(self):
+        self.pause()
+        path, _ = W.QFileDialog.getOpenFileName(self, "打开信号", "", filters(SOURCES))
+        if path:
+            try:
+                self.source = Recording(Path(path), self.source.op.backend)
+                self.pos = min(199, self.source.count - 1)
+                self.set_source()
+            except (OSError, ValueError) as err:
+                self.warn(str(err))
+
+    def set_mode(self, j):
+        self.mode = j
+        for k, b in enumerate(self.tabs):
+            b.setChecked(k == j)
+            b.setIcon(icon(["list", "graph", "monitor"][k], A if k == j else DIM))
+        self.left.setVisible(j == 0)
+        self.right.setVisible(j != 2)
+        self.graphbar.setVisible(j == 1)
+        self.scopes.focused = None
+        if j == 1:
+            self.split.setSizes([270, 435])
+            C.QTimer.singleShot(0, self.canvas.fit)
+        self.scopes.update()
+        self.tip.setText(
+            ["单击距离图选 Bin   ·   悬停联动读数", "右键添加分支   ·   拖动分隔条调整画布", "单击图表右上角放大   ·   Esc 返回"][j]
+        )
+
+    def escape(self):
+        if self.scopes.focused is not None:
+            self.scopes.focused = None
+            self.scopes.update()
+        else:
+            self.set_mode(0)
+
+    def request(self):
+        self.rev += 1
+        self.pending = True
+        self.seek.blockSignals(True)
+        self.seek.setValue(self.pos)
+        self.seek.blockSignals(False)
+        self.clock.setText(f"{self.pos*PERIOD:.2f} s")
+        cfg = self.pipe.nodes[1].params
+        self.frame.setText(
+            f"  {self.pos+1} / {self.source.count} 帧    ·    {FS:.2f} Hz    ·    TX {cfg['channel']//4+1} RX {cfg['channel']%4+1}    ·    Bin {cfg['bin']:02}"
+        )
+        if not self.playing:
+            self.status.setText("●  计算中")
+
+    def tick(self):
+        if self.job:
+            if not self.job.done():
+                return
+            job, self.job = self.job, None
+            try:
+                result = job.result()
+            except Exception as exc:
+                self.pause()
+                self.warn(str(exc))
+                return
+            if result and self.job_rev == self.rev:
+                self.scopes.feed(*result)
+                self.delay.setText(f"相位处理链  {result[-1]:.2f} ms    ·    {len(self.pipe.nodes)} 节点")
+                self.status.setText("●  回放中" if self.playing else "●  已暂停")
+        if (
+            not self.pending
+            and self.playing
+            and not self.seek.isSliderDown()
+            and perf_counter() >= self.next_time
+        ):
+            if self.pos == self.source.count - 1:
+                self.pause()
+                return
+            self.pos += 1
+            self.request()
+            self.next_time = max(
+                perf_counter(), self.next_time + PERIOD / (0.5, 1, 2, 4)[self.speed.currentIndex()]
+            )
+        if self.pending:
+            self.pending = False
+            rev = self.job_rev = self.rev
+            self.job = self.pool.submit(
+                self.source.run,
+                Pipeline(self.pipe.export()),
+                self.pos,
+                [5, 10, 20, 30][self.window.currentIndex()],
+                lambda: rev != self.rev,
+            )
+
+    def pause(self):
+        if self.playing:
+            self.toggle_play()
+
+    def toggle_play(self):
+        self.playing = not self.playing
+        if self.playing and self.pos == self.source.count - 1:
+            self.scrub(0)
+        self.next_time = perf_counter()
+        self.go.setText(" 暂停" if self.playing else " 播放")
+        self.go.setIcon(icon("pause" if self.playing else "play", "#082b26"))
+        self.status.setText("●  回放中" if self.playing else "●  已暂停")
+
+    def step(self, d):
+        self.pause()
+        self.scrub(max(0, min(self.pos + d, self.source.count - 1)))
+
+    def scrub(self, value):
+        self.pos = value
+        self.request()
+
+    def closeEvent(self, e):
+        self.timer.stop()
+        self.rev += 1
+        self.pool.shutdown()
+        super().closeEvent(e)
+
+    def snapshot(self):
+        return dict(
+            version=1,
+            nodes=self.pipe.export(),
+            pins=self.pins.copy(),
+            selected=self.selected,
+            window=self.window.currentIndex(),
+            positions={str(i): [p.x(), p.y()] for i, p in self.canvas.positions.items()},
+        )
+
+    def restore(self, state):
+        if state["version"] != 1:
+            raise ValueError("无法读取该版本的流程")
+        pipe = Pipeline(state["nodes"])
+        ids = state["pins"]
+        if (
+            len(ids) != 2
+            or any(type(i) is not int or i not in pipe.nodes for i in [*ids, state["selected"]])
+            or state["window"] not in range(4)
+        ):
+            raise ValueError("无效的观测设置")
+        positions = {
+            int(i): P(x, y) for i, (x, y) in state["positions"].items() if abs(x) < 1e6 and abs(y) < 1e6
+        }
+        self.pipe = pipe
+        self.selected = state["selected"]
+        self.pins = list(ids)
+        self.canvas.positions = positions
+        self.window.setCurrentIndex(state["window"])
+        self.refresh(auto=False)
+        self.canvas.fit()
+        self.last_edit = None
+
+    def remember(self, state):
+        self.past.append(state)
+        del self.past[:-60]
+        self.future.clear()
+        self.undo_btn.setEnabled(True)
+        self.redo_btn.setEnabled(False)
+
+    def edit(self, fn, auto=True):
+        before = self.snapshot()
+        try:
+            fn()
+            self.pipe.validate()
+        except ValueError as exc:
+            self.restore(before)
+            self.warn(str(exc))
+            return
+        self.last_edit = None
+        self.remember(before)
+        self.refresh(auto)
+
+    def undo(self):
+        if self.past:
+            self.future.append(self.snapshot())
+            self.restore(self.past.pop())
+
+    def redo(self):
+        if self.future:
+            self.past.append(self.snapshot())
+            self.restore(self.future.pop())
+
+    def save(self):
+        path, _ = W.QFileDialog.getSaveFileName(self, "保存算法、布局和观测点", "pipeline.json", "JSON (*.json)")
+        if path:
+            try:
+                Path(path).write_text(
+                    json.dumps(self.snapshot(), ensure_ascii=False, indent=2), encoding="utf8"
+                )
+                self.tip.setText("已保存   " + Path(path).name[:28])
+            except OSError as exc:
+                self.warn(str(exc))
+
+    def load(self):
+        path, _ = W.QFileDialog.getOpenFileName(
+            self, "读取算法流程", str(Path(__file__).resolve().parents[1] / "examples"), "JSON (*.json)"
+        )
+        if path:
+            before = self.snapshot()
+            try:
+                self.restore(json.loads(Path(path).read_text(encoding="utf-8-sig")))
+                self.remember(before)
+            except (OSError, KeyError, AttributeError, TypeError, ValueError, OverflowError) as exc:
+                self.restore(before)
+                self.warn(f"流程文件无效：{exc}")
+
+    def warn(self, message):
+        W.QToolTip.showText(G.QCursor.pos(), message, self)
+
+    def refresh(self, auto=True):
+        if auto or set(self.canvas.positions) != set(self.pipe.nodes):
+            self.canvas.arrange()
+        self.undo_btn.setEnabled(bool(self.past))
+        self.redo_btn.setEnabled(bool(self.future))
+        self.flow.refresh()
+        for j, sel in enumerate(self.selectors):
+            sel.blockSignals(True)
+            sel.clear()
+            for i in self.pipe.walk():
+                n = self.pipe.nodes[i]
+                sel.addItem(f"{n.title}  ·  {i:02}", i)
+            sel.setCurrentIndex(sel.findData(self.pins[j]))
+            sel.blockSignals(False)
+        self.select(self.selected)
+        self.scopes.data = None
+        self.scopes.update()
+        self.request()
+
+    def add(self, kind, branch=False):
+        def change():
+            parent = self.selected
+            self.selected = self.pipe.add(kind, parent, insert=not branch)
+            for j, idx in enumerate(self.pins):
+                if idx == parent and not branch:
+                    self.pins[j] = self.selected
+
+        self.edit(change)
+        C.QTimer.singleShot(0, self.reveal_selected)
+
+    def reveal_selected(self):
+        j = list(self.pipe.walk()).index(self.selected)
+        self.flow_scroll.ensureVisible(40, j * 69 + 30, 0, 35)
+
+    def library(self):
+        dialog = Library(self)
+        if dialog.exec() and dialog.choice:
+            self.add(dialog.choice, dialog.branch)
+        dialog.deleteLater()
+
+    def toggle(self):
+        if self.selected != 1:
+            n = self.pipe.nodes[self.selected]
+            self.edit(lambda: setattr(n, "enabled", not n.enabled), False)
+
+    def remove(self):
+        if self.selected == 1:
+            return
+
+        def change():
+            i = self.selected
+            self.selected = self.pipe.remove(i)
+            self.pins = [self.selected if v == i else v for v in self.pins]
+
+        self.edit(change)
+
+    def pick(self, j, index):
+        if index >= 0:
+            self.pin(j, self.selectors[j].itemData(index))
+
+    def pin(self, j, i):
+        self.edit(lambda: self.pins.__setitem__(j, i), False)
+
+    def menu(self, point=None):
+        m = W.QMenu(self)
+        n = self.pipe.nodes[self.selected]
+        m.addSection(f"#{self.selected:02}  {n.title}")
+        for branch, label_ in [(False, "在其后插入"), (True, "从此处分支")]:
+            sub = m.addMenu(icon("branch" if branch else "plus", A), label_)
+            for k, (name, glyph, _) in OPS.items():
+                if k == "phase":
+                    continue
+                sub.addAction(icon(glyph, BLUE), name).triggered.connect(
+                    lambda checked=False, k=k, branch=branch: self.add(k, branch)
+                )
+        m.addSeparator()
+        for j in (0, 1):
+            m.addAction("送到观测 " + "AB"[j]).triggered.connect(
+                lambda checked=False, j=j: self.pin(j, self.selected)
+            )
+        m.addAction("重命名").triggered.connect(self.rename)
+        if self.selected != 1:
+            m.addAction("旁路" if n.enabled else "启用").triggered.connect(self.toggle)
+            m.addAction("移除节点").triggered.connect(self.remove)
+        m.exec(point or G.QCursor.pos())
+
+    def rename(self):
+        n = self.pipe.nodes[self.selected]
+        s, ok = W.QInputDialog.getText(self, "重命名节点", "名称（最多 30 字）", text=n.title)
+        if ok and s.strip():
+            self.edit(lambda: setattr(n, "title", s.strip()), False)
+
+    def select(self, i):
+        self.selected = i
+        self.flow.update()
+        self.canvas.update()
+        n = self.pipe.nodes[i]
+        self.power.setChecked(n.enabled)
+        self.power.setEnabled(i != 1)
+        self.delete.setEnabled(i != 1)
+        for j, b in enumerate(self.pinbuttons):
+            b.setChecked(self.pins[j] == i)
+        contents = W.QWidget()
+        contents.setObjectName("inspector")
+        box = layout(contents, margin=(0, 2, 4, 1), gap=8)
+        title = layout(horizontal=True)
+        title.addWidget(label(f"{i:02}", 14, tint(self, i), True, True))
+        name = label(n.title, 16, INK, True)
+        name.setWordWrap(True)
+        title.addWidget(name, 1)
+        box.addLayout(title)
+        detail = "Butterworth  /  SOS" if n.kind in FILTERS else OPS[n.kind][0]
+        if not n.enabled:
+            detail += "    ·    已旁路"
+        box.addWidget(label(detail, 12, DIM))
+        self.sliders = {}
+        self.spins = {}
+        self.response = None
+        for key, (caption, default, low, high, step) in OPS[n.kind][2].items():
+            box.addSpacing(6)
+            row = layout(horizontal=True, gap=3)
+            row.addWidget(label(caption, 12, DIM), 1)
+            if key == "channel":
+                spin = Combo([f"TX {k//4+1} RX {k%4+1}" for k in range(12)], n.params[key])
+                spin.setFixedWidth(119)
+                spin.currentIndexChanged.connect(lambda value: self.param("channel", value))
+                row.addWidget(spin)
+                box.addLayout(row)
+                continue
+            spin = W.QSpinBox() if type(default) is int else W.QDoubleSpinBox()
+            spin.setButtonSymbols(W.QAbstractSpinBox.NoButtons)
+            spin.setKeyboardTracking(False)
+            spin.setRange(low, high)
+            spin.setSingleStep(step)
+            spin.setValue(n.params[key])
+            spin.setAlignment(Qt.AlignCenter)
+            spin.setFixedWidth(64)
+            row.addWidget(spin)
+            box.addLayout(row)
+            slider = Slider(0, round((high - low) / step), round((n.params[key] - low) / step))
+            slider.setFixedHeight(16)
+            self.sliders[key] = slider
+            self.spins[key] = spin
+            slider.valueChanged.connect(
+                lambda v, k=key, lo=low, d=step: self.param(k, round(lo + d * v, 3))
+            )
+            spin.valueChanged.connect(lambda v, k=key: self.param(k, v))
+            box.addWidget(slider)
+        box.addSpacing(4)
+        if n.kind in FILTERS:
+            box.addWidget(label("幅频响应   ·   −60 至 0 dB", 11, DIM))
+            self.response = Response(n)
+            box.addWidget(self.response)
+        notes = {
+            "phase": "取每个通道相干平均后的复数距离谱相位。也可单击距离－时间图选择 Bin。",
+            "unwrap": "消除跨越 ±π 时的相位跳变。输入应为弧度相位。",
+            "detrend": "在当前计算区间上拟合并减去一条直线。滚动时历史值会更新。",
+            "hampel": "使用居中窗口和局部中位数替换离群点。窗口边缘会随新数据更新。",
+            "median": "居中窗口，边缘值会随新数据更新。",
+            "diff": "当前样本减去指定帧数之前的样本。",
+            "mean": "使用当前帧及此前样本计算平均值。",
+        }
+        info = label(
+            notes.get(n.kind, "单向因果滤波，采样率 20 Hz。" if n.kind in FILTERS else "按当前计算区间重新处理。"), 11, DIM
+        )
+        info.setWordWrap(True)
+        box.addWidget(info)
+        box.addStretch()
+        self.params.setWidget(contents)
+        contents.setAutoFillBackground(False)
+
+    def param(self, key, value):
+        n = self.pipe.nodes[self.selected]
+        _, default, low, high, step = OPS[n.kind][2][key]
+        value = low + round((value - low) / step) * step
+        if type(default) is float:
+            value = round(value, 3)
+        if n.kind == "band":
+            if key == "lo":
+                value = min(value, round(n.params["hi"] - 0.01, 2))
+            if key == "hi":
+                value = max(value, round(n.params["lo"] + 0.01, 2))
+        if key in self.spins:
+            for ctrl, v in ((self.spins[key], value), (self.sliders[key], round((value - low) / step))):
+                ctrl.blockSignals(True)
+                ctrl.setValue(v)
+                ctrl.blockSignals(False)
+        if value == n.params[key]:
+            return
+        now = perf_counter()
+        if (
+            not self.last_edit
+            or self.last_edit[:2] != (self.selected, key)
+            or now - self.last_edit[2] > 0.55
+        ):
+            self.remember(self.snapshot())
+        self.last_edit = (self.selected, key, now)
+        n.params[key] = value
+        if self.response:
+            self.response.update()
+        self.flow.update()
+        self.canvas.update()
+        self.request()
+
+    def change_bin(self, value):
+        self.select(1)
+        self.param("bin", value)

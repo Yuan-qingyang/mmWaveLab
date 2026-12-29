@@ -1,0 +1,98 @@
+{
+  "version": 1,
+  "nodes": [
+    {
+      "id": 1,
+      "kind": "phase",
+      "parent": 0,
+      "params": {
+        "channel": 0,
+        "bin": 8
+      },
+      "title": "相位提取",
+      "enabled": true
+    },
+    {
+      "id": 2,
+      "kind": "unwrap",
+      "parent": 1,
+      "params": {},
+      "title": "相位解缠",
+      "enabled": true
+    },
+    {
+      "id": 3,
+      "kind": "detrend",
+      "parent": 2,
+      "params": {},
+      "title": "线性去趋势",
+      "enabled": true
+    },
+    {
+      "id": 4,
+      "kind": "band",
+      "parent": 3,
+      "params": {
+        "lo": 0.8,
+        "hi": 2.0,
+        "order": 4
+      },
+      "title": "直接带通",
+      "enabled": true
+    },
+    {
+      "id": 5,
+      "kind": "diff",
+      "parent": 3,
+      "params": {
+        "lag": 1
+      },
+      "title": "相位差分",
+      "enabled": true
+    },
+    {
+      "id": 6,
+      "kind": "band",
+      "parent": 5,
+      "params": {
+        "lo": 0.8,
+        "hi": 2.0,
+        "order": 4
+      },
+      "title": "差分后带通",
+      "enabled": true
+    }
+  ],
+  "pins": [
+    4,
+    6
+  ],
+  "selected": 5,
+  "window": 1,
+  "positions": {
+    "4": [
+      654.0,
+      19.0
+    ],
+    "6": [
+      872.0,
+      117.0
+    ],
+    "5": [
+      654.0,
+      117.0
+    ],
+    "3": [
+      436.0,
+      68.0
+    ],
+    "2": [
+      218.0,
+      68.0
+    ],
+    "1": [
+      0.0,
+      68.0
+    ]
+  }
+}
