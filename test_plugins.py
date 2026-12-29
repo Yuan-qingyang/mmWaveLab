@@ -9,7 +9,13 @@ from mmwavelab.pipeline import Pipeline
 
 class PluginTests(unittest.TestCase):
     def setUp(self):
-        for table in (plugins.OPS, plugins.FUNCTIONS, plugins.EXPORTERS, plugins.SOURCES):
+        for table in (
+            plugins.OPS,
+            plugins.FUNCTIONS,
+            plugins.EXPORTERS,
+            plugins.SOURCES,
+            plugins.LOADED,
+        ):
             saved = patch.dict(table)
             saved.start()
             self.addCleanup(saved.stop)
@@ -35,6 +41,45 @@ class PluginTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             plugins.load(path)
         self.assertNotIn(".tmp", plugins.EXPORTERS)
+
+    def test_toggle(self):
+        ext = plugins.load(Path(__file__).parent / "examples/gain.py")
+        with self.assertRaises(ValueError):
+            ext.toggle({"lab.gain"})
+        self.assertTrue(ext.enabled)
+        ext.toggle()
+        self.assertNotIn("lab.gain", plugins.OPS)
+        ext.toggle()
+        self.assertIn("lab.gain", plugins.FUNCTIONS)
+
+    def test_cache_scope(self):
+        from mmwavelab.workspace import Recording
+
+        calls = []
+        r = plugins.Registry()
+
+        def observe(x, fs):
+            calls.append(len(x))
+            return x
+
+        r.algorithm("test.count", "count", observe)
+        r.commit()
+        p = Pipeline()
+        i = p.add("test.count", 4)
+        rec = Recording(None)
+
+        def run(pos):
+            y = rec.run(p, pos, 10, lambda: False)
+            np.testing.assert_allclose(y[0][i], y[0][4])
+
+        run(100)
+        p.nodes[6].params["lo"] = 1.2
+        run(100)
+        self.assertEqual(calls, [101])
+        p.nodes[4].params["lo"] = 0.2
+        run(100)
+        run(101)
+        self.assertEqual(calls, [101, 101, 102])
 
     def test_invalid_output(self):
         r = plugins.Registry()

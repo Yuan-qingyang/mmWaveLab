@@ -61,6 +61,34 @@ class DesktopTests(unittest.TestCase):
         self.wait()
         self.assertEqual(w.pins[0], 5)
 
+    def test_compare_and_template(self):
+        from tempfile import TemporaryDirectory
+        from mmwavelab.hub import Hub, Presets
+
+        w = self.w
+        w.select(5)
+        w.compare_branch()
+        self.wait()
+        self.assertEqual(w.pins, [6, 8])
+        np.testing.assert_allclose(*w.scopes.data)
+        w.param("lag", 3)
+        self.wait()
+        self.assertFalse(np.allclose(*w.scopes.data))
+        self.assertEqual(w.pipe.nodes[5].params["lag"], 1)
+        with TemporaryDirectory() as folder:
+            presets = Presets(folder)
+            presets.save("experiment", w.snapshot())
+            w.undo()
+            self.assertEqual(w.pipe.nodes[7].params["lag"], 1)
+            before = w.pos
+            dlg = Hub(w, 0, presets)
+            dlg.apply(next(presets.entries())[2])
+            self.assertEqual(w.pos, before)
+            self.assertEqual(w.pipe.nodes[7].params["lag"], 3)
+            w.undo()
+            w.redo()
+            self.assertEqual(w.pipe.nodes[7].params["lag"], 3)
+
     def test_rewire(self):
         w = self.w
         w.tabs[1].click()

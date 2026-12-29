@@ -1,6 +1,7 @@
 """Explicit, trusted in-process extensions for mmWaveLab."""
 import re
 import runpy
+from dataclasses import dataclass
 from pathlib import Path
 from math import isfinite
 import numpy as np
@@ -10,6 +11,33 @@ OPS = {}
 FUNCTIONS = {}
 SOURCES = {}
 EXPORTERS = {}
+LOADED = {}
+
+
+@dataclass
+class Extension:
+    path: Path
+    entries: tuple
+    enabled: bool = True
+
+    def toggle(self, used=(), suffix=None):
+        if self.enabled:
+            for table, key, _ in self.entries:
+                if table is OPS and key in used:
+                    raise ValueError(f"当前流程正在使用 {key}，请先移除相关节点")
+                if table is SOURCES and key == suffix:
+                    raise ValueError("请先切换数据源")
+            for table, key, _ in self.entries:
+                del table[key]
+        else:
+            if any(key in table for table, key, _ in self.entries):
+                raise ValueError("存在重复的插件 ID，请先停用冲突插件")
+            for table, key, value in self.entries:
+                table[key] = value
+        self.enabled = not self.enabled
+
+    def detail(self):
+        return " · ".join(key for table, key, _ in self.entries if table is not FUNCTIONS)
 
 
 class Registry:
@@ -69,12 +97,20 @@ class Registry:
 
 
 def load(path):
-    module = runpy.run_path(str(Path(path).resolve()))
+    path = Path(path).resolve(strict=True)
+    if path in LOADED:
+        raise ValueError("该文件已加载，请使用启用或停用")
+    module = runpy.run_path(str(path))
     if module.get("API") != 1:
         raise ValueError("Unsupported plugin API")
     registry = Registry()
     module["register"](registry)
+    if not registry.pending:
+        raise ValueError("插件未注册任何功能")
+    extension = Extension(path, tuple(registry.pending))
     registry.commit()
+    LOADED[path] = extension
+    return extension
 
 
 def adc_file(path, frontend):

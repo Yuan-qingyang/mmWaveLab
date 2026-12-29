@@ -42,6 +42,13 @@ BUILTINS = {
     ),
     "center": ("去均值", "trend", {}),
     "abs": ("取绝对值", "wave", {}),
+    "ema": ("指数平滑", "wave", {"alpha": ("当前样本权重", 0.3, 0.01, 1.0, 0.01)}),
+    "savgol": ("Savitzky-Golay", "wave", {"size": ("窗口长度 · 点", 9, 3, 51, 2)}),
+    "notch": (
+        "陷波滤波",
+        "filter",
+        {"freq": ("中心频率 · Hz", 1.0, 0.05, 9.95, 0.01), "quality": ("品质因数 Q", 12, 2, 80, 1)},
+    ),
 }
 FILTERS = ("band", "low", "high")
 
@@ -60,6 +67,10 @@ class Node:
         p = self.params
         if self.kind == "phase":
             return f"TX {p['channel']//4+1}  RX {p['channel']%4+1}   ·   Bin {p['bin']:02}"
+        if self.kind == "ema":
+            return f"α = {p['alpha']:.2f}"
+        if self.kind == "notch":
+            return f"{p['freq']:.2f} Hz   ·   Q {p['quality']}"
         if self.kind == "band":
             return f"{p['lo']:.2f} – {p['hi']:.2f} Hz"
         if self.kind in FILTERS:
@@ -109,6 +120,14 @@ def builtin(n, x):
         return x - x.mean()
     if k == "abs":
         return np.abs(x)
+    if k == "ema":
+        a = p["alpha"]
+        return signal.lfilter([a], [1, a - 1], x, zi=[(1 - a) * x[0]])[0]
+    if k == "notch":
+        b, a = signal.iirnotch(p["freq"], p["quality"], fs=FS)
+        return signal.lfilter(b, a, x, zi=signal.lfilter_zi(b, a) * x[0])[0]
+    if k == "savgol":
+        return signal.savgol_filter(x, p["size"], 2, mode="nearest")
     size = p["size"]
     if k == "mean":
         return np.convolve(np.pad(x, (size - 1, 0), mode="edge"), np.ones(size) / size, mode="valid")
@@ -179,6 +198,8 @@ class Pipeline:
         if not 1 <= len(self.nodes) <= 80 or self.children(0) != [1]:
             raise ValueError("需要一个输入节点，最多支持 80 个节点")
         for i, n in self.nodes.items():
+            if isinstance(n.kind, str) and n.kind not in OPS:
+                raise ValueError(f"缺少算法 {n.kind}，请先在插件中心加载或启用")
             if (
                 type(n.parent) is not int
                 or n.kind not in OPS
@@ -244,13 +265,45 @@ class Pipeline:
             raise ValueError("该连接会形成环路或覆盖输入")
         self.nodes[dest].parent = source
 
-    def evaluate(self, cube):
+    def duplicate(self, i):
+        if i == 1:
+            raise ValueError("请选择相位提取之后的节点")
+        branch = list(self.walk(i))
+        if len(branch) + len(self.nodes) > 80:
+            raise ValueError("复制后将超过 80 个节点")
+        ids = {}
+        for old in branch:
+            n = self.nodes[old]
+            new = self.add(n.kind, ids.get(n.parent, n.parent), title=n.title[:25] + " · B")
+            self.nodes[new].enabled = n.enabled
+            self.nodes[new].params = n.params.copy()
+            ids[old] = new
+        return ids
+
+    def evaluate(self, cube, cache=None):
+        """A cache is valid for one immutable input window only."""
         out = {}
+        keys = {}
+        fresh = {}
         for i in self.walk():
             n = self.nodes[i]
-            if n.kind == "phase":
+            key = (
+                keys.get(n.parent),
+                n.kind,
+                FUNCTIONS.get(n.kind),
+                n.enabled,
+                tuple(sorted(n.params.items())),
+            )
+            keys[i] = key
+            if cache is not None and i in cache and cache[i][0] == key:
+                out[i] = cache[i][1]
+            elif n.kind == "phase":
                 z = cube[:, n.params["channel"], n.params["bin"]]
                 out[i] = np.angle(z).astype(float)
             else:
                 out[i] = apply(n, out[n.parent])
+            fresh[i] = (key, out[i])
+        if cache is not None:
+            cache.clear()
+            cache.update(fresh)
         return out

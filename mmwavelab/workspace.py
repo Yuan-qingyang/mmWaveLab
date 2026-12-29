@@ -29,6 +29,7 @@ from .theme import (
     Slider,
 )
 from .pipeline import Pipeline, OPS, FILTERS, FS
+from .hub import Hub
 from .charts import Scopes, Response
 from .editor import ListView, Canvas, Library, tint
 
@@ -40,6 +41,8 @@ class Recording:
         self.path = path
         self.op = FrontEnd(backend)
         self.cache = OrderedDict()
+        self.last_pos = None
+        self.outputs = {}
         ext = path.suffix.lower() if path else ""
         if ext not in SOURCES or (path and not ext):
             raise ValueError("Unsupported source")
@@ -66,7 +69,10 @@ class Recording:
             rows.append(self.cache[i])
         cube = np.stack(rows)
         start = perf_counter()
-        out = pipe.evaluate(cube)
+        if pos != self.last_pos:
+            self.outputs.clear()
+            self.last_pos = pos
+        out = pipe.evaluate(cube, self.outputs)
         return out, cube, pos, seconds, 1000 * (perf_counter() - start)
 
 
@@ -76,7 +82,7 @@ class Studio(W.QWidget):
         self.setObjectName("main")
         self.setStyleSheet(STYLE)
         self.setWindowIcon(icon("wave", A, 32))
-        self.setWindowTitle("mmWaveLab   /   信号分析工作台")
+        self.setWindowTitle("mmWaveLab 0.2   /   信号分析工作台")
         self.resize(1490, 920)
         self.setMinimumSize(1100, 700)
         self.source = Recording(path)
@@ -122,6 +128,10 @@ class Studio(W.QWidget):
             ("Ctrl+S", self.save),
             ("Ctrl+O", self.load),
             ("Ctrl+K", self.library),
+            ("Ctrl+D", self.compare_branch),
+            ("Ctrl+P", lambda: self.hub(0)),
+            ("Ctrl+Shift+P", lambda: self.hub(1)),
+            ("Ctrl+E", self.export_data),
             ("Space", self.toggle_play),
             ("Esc", self.escape),
         ]:
@@ -137,7 +147,7 @@ class Studio(W.QWidget):
         logo.setPixmap(icon("wave", A, 32).pixmap(32, 32))
         row.addWidget(logo)
         row.addWidget(label("mmWaveLab", 20, INK, True))
-        row.addSpacing(24)
+        row.addSpacing(6)
         self.tabs = []
         for j, (name, s) in enumerate([("list", "工作台"), ("graph", "节点画布"), ("monitor", "监视器")]):
             b = button(name, s, " " + s, lambda j=j: self.set_mode(j))
@@ -149,6 +159,9 @@ class Studio(W.QWidget):
         self.redo_btn = button("redo", "重做  Ctrl+Y", slot=self.redo)
         row.addWidget(self.undo_btn)
         row.addWidget(self.redo_btn)
+        row.addWidget(button("branch", "复制选中支路并对比  Ctrl+D", " 对比", self.compare_branch))
+        row.addWidget(button("list", "流程模板  Ctrl+P", " 模板", lambda: self.hub(0)))
+        row.addWidget(button("grid", "插件中心  Ctrl+Shift+P", " 插件", lambda: self.hub(1)))
         row.addWidget(button("spectrum", "导出当前两路信号", " 导出", self.export_data))
         row.addSpacing(8)
         row.addWidget(button("folder", "打开流程配置  Ctrl+O", " 打开流程", self.load))
@@ -334,7 +347,14 @@ class Studio(W.QWidget):
         self.request()
 
     def change_backend(self, index):
-        self.source = Recording(self.source.path, ("numpy", "cpp")[index])
+        try:
+            self.source = Recording(self.source.path, ("numpy", "cpp")[index])
+        except Exception as exc:
+            self.backend.blockSignals(True)
+            self.backend.setCurrentIndex(int(self.source.op.backend == "cpp"))
+            self.backend.blockSignals(False)
+            self.warn(str(exc))
+            return
         self.set_source()
 
     def export_data(self):
@@ -367,7 +387,7 @@ class Studio(W.QWidget):
                 self.source = Recording(Path(path), self.source.op.backend)
                 self.pos = min(199, self.source.count - 1)
                 self.set_source()
-            except (OSError, ValueError) as err:
+            except Exception as err:
                 self.warn(str(err))
 
     def set_mode(self, j):
@@ -416,7 +436,12 @@ class Studio(W.QWidget):
             try:
                 result = job.result()
             except Exception as exc:
+                if self.job_rev != self.rev:
+                    return
                 self.pause()
+                self.scopes.data = None
+                self.scopes.update()
+                self.status.setText("●  处理失败")
                 self.warn(str(exc))
                 return
             if result and self.job_rev == self.rev:
@@ -528,15 +553,45 @@ class Studio(W.QWidget):
         self.remember(before)
         self.refresh(auto)
 
+    def history(self, source, target):
+        if not source:
+            return
+        before = self.snapshot()
+        try:
+            self.restore(source[-1])
+        except ValueError as exc:
+            self.warn(str(exc))
+            return
+        source.pop()
+        target.append(before)
+        self.undo_btn.setEnabled(bool(self.past))
+        self.redo_btn.setEnabled(bool(self.future))
+
     def undo(self):
-        if self.past:
-            self.future.append(self.snapshot())
-            self.restore(self.past.pop())
+        self.history(self.past, self.future)
 
     def redo(self):
-        if self.future:
-            self.past.append(self.snapshot())
-            self.restore(self.future.pop())
+        self.history(self.future, self.past)
+
+    def hub(self, tab):
+        self.pause()
+        dialog = Hub(self, tab)
+        dialog.exec()
+        dialog.deleteLater()
+
+    def compare_branch(self):
+        if self.selected == 1:
+            self.warn("请选择相位提取之后的节点")
+            return
+
+        def change():
+            ids = self.pipe.duplicate(self.selected)
+            leaf = next((i for i in reversed(self.pins) if i in ids), list(ids)[-1])
+            self.pins = [leaf, ids[leaf]]
+            self.selected = ids[self.selected]
+
+        self.edit(change)
+        C.QTimer.singleShot(0, self.reveal_selected)
 
     def save(self):
         path, _ = W.QFileDialog.getSaveFileName(self, "保存算法、布局和观测点", "pipeline.json", "JSON (*.json)")
@@ -647,6 +702,7 @@ class Studio(W.QWidget):
             )
         m.addAction("重命名").triggered.connect(self.rename)
         if self.selected != 1:
+            m.addAction("复制支路并对比   Ctrl+D").triggered.connect(self.compare_branch)
             m.addAction("旁路" if n.enabled else "启用").triggered.connect(self.toggle)
             m.addAction("移除节点").triggered.connect(self.remove)
         m.exec(point or G.QCursor.pos())
@@ -719,6 +775,9 @@ class Studio(W.QWidget):
             self.response = Response(n)
             box.addWidget(self.response)
         notes = {
+            "ema": "权重越大，输出越接近当前样本。首次计算使用首点初始化。",
+            "savgol": "用居中窗口拟合二次多项式。边缘采用最近值填充，随新帧更新。",
+            "notch": "抑制中心频率附近的成分。Q 越大，陷波越窄。请同时检查相邻有效信号。",
             "phase": "取每个通道相干平均后的复数距离谱相位。也可单击距离－时间图选择 Bin。",
             "unwrap": "消除跨越 ±π 时的相位跳变。输入应为弧度相位。",
             "detrend": "在当前计算区间上拟合并减去一条直线。滚动时历史值会更新。",

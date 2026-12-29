@@ -302,6 +302,9 @@ class Canvas(W.QWidget):
 
 
 DESCRIPTIONS = {
+    "notch": ("抑制指定中心频率附近的窄带分量", "notch 陷波"),
+    "ema": ("按历史值指数加权", "ema exponential"),
+    "savgol": ("局部二次多项式平滑", "savitzky golay sg 平滑"),
     "unwrap": ("展开相邻相位跳变", "unwrap"),
     "detrend": ("减去拟合直线", "linear detrend"),
     "center": ("移除直流分量", "dc center"),
@@ -350,11 +353,16 @@ class Library(W.QDialog):
         grid = W.QGridLayout()
         self.items = {}
         self.choice = None
-        box.addLayout(grid)
-        for k in OPS:
-            if k != "phase":
-                DESCRIPTIONS.setdefault(k, (OPS[k][0], k))
-        for j, (k, (hint, _)) in enumerate(DESCRIPTIONS.items()):
+        sc = W.QScrollArea()
+        sc.setWidgetResizable(True)
+        sc.setMinimumHeight(324)
+        body = W.QWidget()
+        body.setLayout(grid)
+        sc.setWidget(body)
+        body.setAutoFillBackground(False)
+        box.addWidget(sc, 1)
+        self.catalog = {k: DESCRIPTIONS.get(k, (spec[0], k)) for k, spec in OPS.items() if k != "phase"}
+        for j, (k, (hint, _)) in enumerate(self.catalog.items()):
             title, glyph, _ = OPS[k]
             item = button(
                 glyph,
@@ -382,7 +390,9 @@ class Library(W.QDialog):
 
     def filter_items(self, s):
         for k, item in self.items.items():
-            item.setEnabled(s.strip().casefold() in " ".join([OPS[k][0], *DESCRIPTIONS[k]]).casefold())
+            match = s.strip().casefold() in " ".join([OPS[k][0], k, *self.catalog[k]]).casefold()
+            item.setEnabled(match)
+            item.setVisible(match)
         self.details.setText(
             "回车添加首个匹配项" if any(i.isEnabled() for i in self.items.values()) else "没有匹配的算法"
         )

@@ -4,6 +4,17 @@ from mmwavelab.pipeline import OPS, Pipeline, FS, apply
 
 
 class PipelineTests(unittest.TestCase):
+    def test_filters(self):
+        p = Pipeline()
+        t = np.arange(600) / FS
+        x = np.sin(2 * np.pi * t)
+        i = p.add("notch", 1, freq=1.0, quality=5)
+        self.assertLess(np.std(apply(p.nodes[i], x)[300:]), 0.001)
+        j = p.add("ema", 1, alpha=1.0)
+        np.testing.assert_allclose(apply(p.nodes[j], x), x)
+        k = p.add("savgol", 1)
+        np.testing.assert_allclose(apply(p.nodes[k], t)[5:-5], t[5:-5])
+
     def test_all_nodes_short_recordings(self):
         for kind in OPS:
             p = Pipeline()
