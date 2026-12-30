@@ -64,7 +64,13 @@ def card(p, host, i, rect, canvas=False):
     name = n.title if n.enabled else n.title + "  ·  旁路"
     name = G.QFontMetrics(font(13, True)).elidedText(name, Qt.ElideRight, int(width))
     text(p, R(left, y + h / 2 - 20, width, 21), name, INK if n.enabled else FAINT, 13, True)
-    text(p, R(left, y + h / 2 + 1, width + 8, 18), n.summary, DIM if n.enabled else FAINT, 11)
+    text(
+        p,
+        R(left, y + h / 2 + 1, width + 8, 18),
+        host.source.title + " 输入" if i == 1 and host.source.single else n.summary,
+        DIM if n.enabled else FAINT,
+        11,
+    )
     if canvas:
         for u in [x, x + w] if i != 1 else [x + w]:
             p.setPen(Pen(Color(color), 2))

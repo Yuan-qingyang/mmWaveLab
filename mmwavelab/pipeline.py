@@ -87,24 +87,24 @@ class Node:
 
 
 @lru_cache(maxsize=128)
-def butter(kind, order, lo=None, hi=None):
+def butter(kind, order, lo=None, hi=None, fs=FS):
     return signal.butter(
-        order, [lo, hi] if kind == "band" else lo or hi, btype=kind, fs=FS, output="sos"
+        order, [lo, hi] if kind == "band" else lo or hi, btype=kind, fs=fs, output="sos"
     )
 
 
 @lru_cache(maxsize=128)
-def initial_state(kind, order, lo=None, hi=None):
-    return signal.sosfilt_zi(butter(kind, order, lo, hi))
+def initial_state(kind, order, lo=None, hi=None, fs=FS):
+    return signal.sosfilt_zi(butter(kind, order, lo, hi, fs))
 
 
-def builtin(n, x):
+def builtin(n, x, fs=FS):
     k, p = n.kind, n.params
     if not n.enabled:
         return x
     if k in FILTERS:
-        sos = butter(k, **p)
-        return signal.sosfilt(sos, x, zi=initial_state(k, **p) * x[0])[0]
+        sos = butter(k, fs=fs, **p)
+        return signal.sosfilt(sos, x, zi=initial_state(k, fs=fs, **p) * x[0])[0]
     if k == "unwrap":
         return np.unwrap(x)
     if k == "diff":
@@ -124,7 +124,7 @@ def builtin(n, x):
         a = p["alpha"]
         return signal.lfilter([a], [1, a - 1], x, zi=[(1 - a) * x[0]])[0]
     if k == "notch":
-        b, a = signal.iirnotch(p["freq"], p["quality"], fs=FS)
+        b, a = signal.iirnotch(p["freq"], p["quality"], fs=fs)
         return signal.lfilter(b, a, x, zi=signal.lfilter_zi(b, a) * x[0])[0]
     if k == "savgol":
         return signal.savgol_filter(x, p["size"], 2, mode="nearest")
@@ -139,12 +139,12 @@ def builtin(n, x):
     return np.where(np.abs(x - med) > p["sigma"] * 1.4826 * mad, med, x)
 
 
-def apply(n, x):
+def apply(n, x, fs=FS):
     if not n.enabled:
         return x
     source = x.copy()
     source.flags.writeable = False
-    y = np.asarray(FUNCTIONS[n.kind](source, FS, **n.params))
+    y = np.asarray(FUNCTIONS[n.kind](source, fs, **n.params))
     if y.shape != x.shape or y.dtype.kind not in "fiu" or not np.isfinite(y).all():
         raise ValueError(f"Invalid output from {n.kind}")
     return y.astype(float, copy=True)
@@ -152,7 +152,7 @@ def apply(n, x):
 
 def wrap(kind):
     def run(x, fs, **p):
-        return builtin(Node(0, kind, 0, p, kind), x)
+        return builtin(Node(0, kind, 0, p, kind), x, fs)
 
     return run
 
@@ -280,7 +280,14 @@ class Pipeline:
             ids[old] = new
         return ids
 
-    def evaluate(self, cube, cache=None):
+    def check_rate(self, fs):
+        for n in self.nodes.values():
+            if n.kind in (*FILTERS, "notch") and any(
+                n.params.get(k, 0) >= fs / 2 for k in ("lo", "hi", "freq")
+            ):
+                raise ValueError(f"{n.title} 的频率必须小于 {fs/2:.4g} Hz，请先修改参数")
+
+    def evaluate(self, cube, cache=None, fs=FS):
         """A cache is valid for one immutable input window only."""
         out = {}
         keys = {}
@@ -288,6 +295,7 @@ class Pipeline:
         for i in self.walk():
             n = self.nodes[i]
             key = (
+                fs,
                 keys.get(n.parent),
                 n.kind,
                 FUNCTIONS.get(n.kind),
@@ -298,10 +306,10 @@ class Pipeline:
             if cache is not None and i in cache and cache[i][0] == key:
                 out[i] = cache[i][1]
             elif n.kind == "phase":
-                z = cube[:, n.params["channel"], n.params["bin"]]
-                out[i] = np.angle(z).astype(float)
+                z = cube if cube.ndim == 1 else cube[:, n.params["channel"], n.params["bin"]]
+                out[i] = np.angle(z).astype(float) if np.iscomplexobj(z) else z.astype(float)
             else:
-                out[i] = apply(n, out[n.parent])
+                out[i] = apply(n, out[n.parent], fs)
             fresh[i] = (key, out[i])
         if cache is not None:
             cache.clear()

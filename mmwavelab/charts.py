@@ -59,7 +59,8 @@ def stroke(p, box, values, low, high, color, shade=True):
 
 
 class Response(W.QWidget):
-    def __init__(self, n):
+    def __init__(self, n, fs=FS):
+        self.fs = fs
         super().__init__()
         self.node = n
         self.setFixedHeight(104)
@@ -76,7 +77,7 @@ class Response(W.QWidget):
             text(
                 p,
                 R(x - 16, box.bottom() + 1, 32, 20),
-                f"{FS*i/8:.1f}",
+                f"{self.fs*i/8:.1f}",
                 DIM,
                 10,
                 align=Qt.AlignCenter,
@@ -84,7 +85,7 @@ class Response(W.QWidget):
             )
             p.setPen(Pen(Color(BORDER), 1))
         n = self.node
-        _, h = signal.sosfreqz(butter(n.kind, **n.params), worN=320, fs=FS)
+        _, h = signal.sosfreqz(butter(n.kind, fs=self.fs, **n.params), worN=320, fs=self.fs)
         stroke(p, box, 20 * np.log10(np.maximum(np.abs(h), 1e-4)), -60, 3, A)
         p.end()
 
@@ -101,7 +102,8 @@ class Scopes(W.QWidget):
         super().__init__()
         self.host = host
         self.setMouseTracking(True)
-        self.setToolTip("悬停查看读数，单击距离图切换 Bin，单击右上角放大图表")
+        self.setToolTip("悬停查看读数，频谱滚轮缩放低频区，单击距离图切换 Bin，单击右上角放大图表")
+        self.spec_bins = 1024
         self.setMinimumSize(410, 260)
         self.focused = None
         self.hover = None
@@ -111,13 +113,21 @@ class Scopes(W.QWidget):
         self.freq = np.fft.rfftfreq(2048, PERIOD)
 
     def feed(self, outputs, cube, pos, seconds, compute_ms):
-        window = min(pos + 1, round(seconds * FS))
-        self.stop = pos * PERIOD
-        self.start = (pos - window + 1) * PERIOD
+        self.fs = self.host.source.hz
+        self.freq = np.fft.rfftfreq(2048, 1 / self.fs)
+        window = min(len(cube), round(seconds * self.fs))
+        self.stop = pos / self.fs
+        self.start = (pos - window + 1) / self.fs
         self.data = [outputs[i][-window:] for i in self.host.pins]
         self.spectra = [spectrum(x) for x in self.data]
         cfg = self.host.pipe.nodes[1].params
         self.bin = cfg["bin"]
+        self.single = cube.ndim == 1
+        if self.single:
+            self.raw = cube[-window:]
+            self.hover = None
+            self.update()
+            return
         image = 20 * np.log10(np.maximum(np.abs(cube[-window:, cfg["channel"], :]), 1e-6))
         self.db = image
         lo, hi = np.percentile(image, [2, 99])
@@ -214,14 +224,26 @@ class Scopes(W.QWidget):
                 draw_icon(p, "spectrum", BLUE, x + 14, y + 12, 17)
                 text(p, R(x + 40, y + 6, 150, 29), "归一化频谱", INK, 14, True)
                 if w1 > 310:
-                    text(p, R(x + w1 - 175, y + 6, 130, 29), "幅值  /  Hz", DIM, 11, align=Qt.AlignRight)
-                self.grid(p, r, ["1.0", "0.5", "0"], [f"{v:.1f}" for v in np.linspace(0, FS / 2, 5)])
+                    text(
+                        p,
+                        R(x + w1 - 175, y + 6, 130, 29),
+                        f"滚轮缩放  ×{1024//self.spec_bins}  /  Hz",
+                        DIM,
+                        11,
+                        align=Qt.AlignRight,
+                    )
+                self.grid(
+                    p,
+                    r,
+                    ["1.0", "0.5", "0"],
+                    [f"{v:.2f}" for v in np.linspace(0, self.freq[self.spec_bins], 5)],
+                )
                 for amp, c in zip(self.spectra, (A, B)):
                     norm = amp / max(amp.max(), 1e-12)
-                    stroke(p, r, norm, 0, 1.04, c)
+                    stroke(p, r, norm[: self.spec_bins + 1], 0, 1.04, c)
                     j = int(np.argmax(amp))
-                    if amp[j] > 1e-10 and r.height() > 74:
-                        px = r.left() + r.width() * j / (len(amp) - 1)
+                    if j <= self.spec_bins and amp[j] > 1e-10 and r.height() > 74:
+                        px = r.left() + r.width() * j / self.spec_bins
                         p.setBrush(Color(c))
                         p.setPen(Qt.NoPen)
                         p.drawEllipse(P(px, r.top() + r.height() * 0.0385), 3, 3)
@@ -236,6 +258,20 @@ class Scopes(W.QWidget):
                             mono=True,
                         )
             else:
+                if self.single:
+                    trace = np.angle(self.raw) if np.iscomplexobj(self.raw) else self.raw
+                    text(p, R(x + 14, y + 6, w1 - 54, 29), "输入相位  ·  rad", INK, 14, True)
+                    low, high = float(trace.min()), float(trace.max())
+                    margin = max(0.001, 0.08 * (high - low))
+                    low, high = low - margin, high + margin
+                    self.grid(
+                        p,
+                        r,
+                        [f"{v:.2f}" for v in np.linspace(high, low, 3)],
+                        [f"{v:.1f}s" for v in np.linspace(self.start, self.stop, 4)],
+                    )
+                    stroke(p, r, trace, low, high, BLUE)
+                    continue
                 draw_icon(p, "grid", BLUE, x + 14, y + 12, 17)
                 text(p, R(x + 40, y + 6, 150, 29), "距离－时间图", INK, 14, True)
                 text(
@@ -280,12 +316,15 @@ class Scopes(W.QWidget):
                 p.setPen(Pen(Color("#aec2de"), 1, Qt.DashLine))
                 p.drawLine(P(x, r.top()), P(x, r.bottom()))
                 j = round(f * (len(self.data[0]) - 1))
-                t = self.start + j * PERIOD
+                t = self.start + j / self.fs
                 if i < 2:
                     s = f"{t:.2f}s   {self.data[i][j]:+.3f} rad"
                 elif i == 2:
-                    k = round(f * 1024)
+                    k = round(f * self.spec_bins)
                     s = f"{self.freq[k]:.3f} Hz   {self.freq[k]*60:.1f} /min"
+                elif self.single:
+                    v = self.raw[j]
+                    s = f"{t:.2f}s  {np.angle(v) if np.iscomplexobj(v) else v:+.3f} rad"
                 else:
                     k = hover_bin if hovered == 3 else self.bin
                     yc = r.bottom() - (k + 0.5) * r.height() / 20
@@ -297,6 +336,16 @@ class Scopes(W.QWidget):
                 p.drawRoundedRect(tag, 4, 4)
                 text(p, tag, s, INK, 12, align=Qt.AlignCenter, mono=True)
         p.end()
+
+    def wheelEvent(self, e):
+        if len(self.plots) > 2 and self.plots[2].contains(e.position()):
+            self.spec_bins = (
+                max(64, self.spec_bins // 2) if e.angleDelta().y() > 0 else min(1024, self.spec_bins * 2)
+            )
+            self.update()
+            e.accept()
+        else:
+            e.ignore()
 
     def mouseMoveEvent(self, e):
         self.hover = None
@@ -327,7 +376,7 @@ class Scopes(W.QWidget):
                 self.hover = None
                 self.update()
                 return
-            if i == 3 and r.contains(pos):
+            if i == 3 and not self.single and r.contains(pos):
                 self.host.change_bin(min(19, max(0, int((r.bottom() - pos.y()) * 20 / r.height()))))
             elif i < 2 and b.contains(pos):
                 self.host.select(self.host.pins[i])

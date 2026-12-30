@@ -5,7 +5,7 @@ from pathlib import Path
 from time import perf_counter
 import json
 import numpy as np
-from .adc import FrontEnd, PERIOD
+from .adc import FrontEnd
 from .plugins import SOURCES, EXPORTERS, filters
 from .theme import (
     Qt,
@@ -30,6 +30,8 @@ from .theme import (
 )
 from .pipeline import Pipeline, OPS, FILTERS, FS
 from .hub import Hub
+from .imports import Capture
+from .import_dialog import ImportDialog
 from .charts import Scopes, Response
 from .editor import ListView, Canvas, Library, tint
 
@@ -38,11 +40,23 @@ class Recording:
     """Worker-owned bounded range-profile cache, keyed by the frame index."""
 
     def __init__(self, path, backend="auto"):
-        self.path = path
-        self.op = FrontEnd(backend)
+        self.capture = path if isinstance(path, Capture) else None
+        self.single = bool(self.capture and self.capture.single)
+        self.hz = self.capture.profile.hz if self.capture else FS
+        self.period = 1 / self.hz
+        self.paths = self.capture.paths if self.capture else ([path] if path else [])
+        self.path = self.paths[0] if self.paths else None
+        self.op = self.capture.op if self.capture else FrontEnd(backend)
         self.cache = OrderedDict()
         self.last_pos = None
         self.outputs = {}
+        if self.capture:
+            self.title = self.capture.kind
+            self.reader = self.capture.reader
+            self.count = self.capture.count
+            if not 0 < self.count < 2**31:
+                raise ValueError("帧数超出支持范围")
+            return
         ext = path.suffix.lower() if path else ""
         if ext not in SOURCES or (path and not ext):
             raise ValueError("Unsupported source")
@@ -53,18 +67,22 @@ class Recording:
 
     def read(self, i):
         z = np.asarray(self.reader(i))
+        if self.single:
+            if z.ndim or not np.isfinite(z):
+                raise ValueError(f"第 {i+1} 帧无效")
+            return z.copy()
         if z.shape != (12, 20) or not np.iscomplexobj(z) or not np.isfinite(z).all():
             raise ValueError("Expected finite complex 12 x 20 frame")
         return z.copy()
 
     def run(self, pipe, pos, seconds, cancel):
         rows = []
-        for i in range(max(0, pos - 599), pos + 1):
+        for i in range(max(0, pos + 1 - round(self.hz * 30)), pos + 1):
             if cancel():
                 return
             if i not in self.cache:
                 self.cache[i] = self.read(i)
-                if len(self.cache) > 1200:
+                if len(self.cache) > max(1200, round(self.hz * 30)):
                     self.cache.popitem(last=False)
             rows.append(self.cache[i])
         cube = np.stack(rows)
@@ -72,7 +90,7 @@ class Recording:
         if pos != self.last_pos:
             self.outputs.clear()
             self.last_pos = pos
-        out = pipe.evaluate(cube, self.outputs)
+        out = pipe.evaluate(cube, self.outputs, self.hz)
         return out, cube, pos, seconds, 1000 * (perf_counter() - start)
 
 
@@ -82,7 +100,7 @@ class Studio(W.QWidget):
         self.setObjectName("main")
         self.setStyleSheet(STYLE)
         self.setWindowIcon(icon("wave", A, 32))
-        self.setWindowTitle("mmWaveLab 0.2   /   信号分析工作台")
+        self.setWindowTitle("mmWaveLab 0.3   /   信号分析工作台")
         self.resize(1490, 920)
         self.setMinimumSize(1100, 700)
         self.source = Recording(path)
@@ -132,6 +150,7 @@ class Studio(W.QWidget):
             ("Ctrl+P", lambda: self.hub(0)),
             ("Ctrl+Shift+P", lambda: self.hub(1)),
             ("Ctrl+E", self.export_data),
+            ("Ctrl+I", self.open_adc),
             ("Space", self.toggle_play),
             ("Esc", self.escape),
         ]:
@@ -221,7 +240,7 @@ class Studio(W.QWidget):
         h.addStretch()
         self.window = Combo(["5 s", "10 s", "20 s", "30 s"], 1)
         self.window.setFixedWidth(77)
-        self.window.setToolTip("观测窗口长度，滚动时最多使用最近 600 帧计算")
+        self.window.setToolTip("观测窗口长度，滚动时最多使用最近 30 秒计算")
         self.window.currentIndexChanged.connect(lambda: self.request())
         h.addWidget(label("窗口", 12, DIM))
         h.addWidget(self.window)
@@ -328,6 +347,7 @@ class Studio(W.QWidget):
         info.addWidget(self.delay)
         box.addLayout(info)
         self.set_source()
+        self.backend.setEnabled(not self.source.capture or self.source.title == "ADC")
 
     def resizeEvent(self, e):
         width = self.width()
@@ -340,7 +360,7 @@ class Studio(W.QWidget):
         src = self.source
         self.filename.setText(src.title + " / " + src.path.name[:20] if src.path else "模拟信号")
         self.filename.setToolTip(str(src.path) if src.path else "未加载 ADC，使用模拟信号")
-        self.end.setText(f"{(src.count-1)*PERIOD:.2f} s")
+        self.end.setText(f"{(src.count-1)*src.period:.2f} s")
         self.seek.setMaximum(src.count - 1)
         self.pos = min(self.pos, src.count - 1)
         self.scopes.data = None
@@ -348,7 +368,10 @@ class Studio(W.QWidget):
 
     def change_backend(self, index):
         try:
-            self.source = Recording(self.source.path, ("numpy", "cpp")[index])
+            backend = ("numpy", "cpp")[index]
+            src = self.source
+            obj = Capture(src.paths, src.capture.profile, backend) if src.capture else src.path
+            self.source = Recording(obj, backend)
         except Exception as exc:
             self.backend.blockSignals(True)
             self.backend.setCurrentIndex(int(self.source.op.backend == "cpp"))
@@ -363,7 +386,7 @@ class Studio(W.QWidget):
             self.warn("请等待计算完成后再导出")
             return
         a, b = [x.copy() for x in self.scopes.data]
-        t = self.scopes.start + np.arange(len(a)) * PERIOD
+        t = self.scopes.start + np.arange(len(a)) * self.source.period
         name, fmt = W.QFileDialog.getSaveFileName(self, "导出观测数据", "signals", filters(EXPORTERS))
         if name:
             try:
@@ -372,7 +395,7 @@ class Studio(W.QWidget):
                     path = path.with_suffix(fmt.rsplit("*", 1)[-1][:-1])
                     if path.exists():
                         raise ValueError("同名文件已存在，请选择其他名称")
-                if self.source.path and path.resolve() == self.source.path.resolve():
+                if any(path.resolve() == f.resolve() for f in self.source.paths):
                     raise ValueError("不能覆盖输入文件")
                 EXPORTERS[path.suffix.lower()][1](path, t, a, b)
                 self.tip.setText("已导出观测窗口")
@@ -381,14 +404,43 @@ class Studio(W.QWidget):
 
     def open_adc(self):
         self.pause()
-        path, _ = W.QFileDialog.getOpenFileName(self, "打开信号", "", filters(SOURCES))
-        if path:
-            try:
-                self.source = Recording(Path(path), self.source.op.backend)
-                self.pos = min(199, self.source.count - 1)
-                self.set_source()
-            except Exception as err:
-                self.warn(str(err))
+        names, _ = W.QFileDialog.getOpenFileNames(
+            self,
+            "打开信号 · 可多选连续 BIN 分片",
+            "",
+            "采集与数组 (*.bin *.mat *.npy *.npz *.csv *.h5 *.hdf5);;" + filters(SOURCES),
+        )
+        if not names:
+            return
+        try:
+            paths = [Path(n) for n in names]
+            ext = paths[0].suffix.lower()
+            if len(paths) > 1 or ext == ".bin" or ext not in SOURCES:
+                dlg = ImportDialog(self, paths)
+                try:
+                    if not dlg.exec():
+                        return
+                    source = Recording(dlg.capture)
+                finally:
+                    dlg.deleteLater()
+            else:
+                source = Recording(paths[0], self.source.op.backend)
+            self.install_source(source)
+        except Exception as err:
+            W.QMessageBox.warning(self, "无法打开数据", str(err))
+
+    def install_source(self, source):
+        self.pipe.check_rate(source.hz)
+        self.pause()
+        self.source = source
+        self.pos = min(round(source.hz * 10) - 1, source.count - 1)
+        self.backend.setEnabled(not source.capture or source.title == "ADC")
+        self.scopes.hover = None
+        self.scopes.spec_bins = 1024
+        self.flow.update()
+        self.canvas.update()
+        self.set_source()
+        self.select(self.selected)
 
     def set_mode(self, j):
         self.mode = j
@@ -420,10 +472,12 @@ class Studio(W.QWidget):
         self.seek.blockSignals(True)
         self.seek.setValue(self.pos)
         self.seek.blockSignals(False)
-        self.clock.setText(f"{self.pos*PERIOD:.2f} s")
+        self.clock.setText(f"{self.pos*self.source.period:.2f} s")
         cfg = self.pipe.nodes[1].params
         self.frame.setText(
-            f"  {self.pos+1} / {self.source.count} 帧    ·    {FS:.2f} Hz    ·    TX {cfg['channel']//4+1} RX {cfg['channel']%4+1}    ·    Bin {cfg['bin']:02}"
+            f"  {self.pos+1} / {self.source.count} 帧    ·    {self.source.hz:.4g} Hz    ·    {self.source.title}"
+            if self.source.single
+            else f"  {self.pos+1} / {self.source.count} 帧    ·    {self.source.hz:.4g} Hz    ·    TX {cfg['channel']//4+1} RX {cfg['channel']%4+1}    ·    Bin {cfg['bin']:02}"
         )
         if not self.playing:
             self.status.setText("●  计算中")
@@ -460,7 +514,8 @@ class Studio(W.QWidget):
             self.pos += 1
             self.request()
             self.next_time = max(
-                perf_counter(), self.next_time + PERIOD / (0.5, 1, 2, 4)[self.speed.currentIndex()]
+                perf_counter(),
+                self.next_time + self.source.period / (0.5, 1, 2, 4)[self.speed.currentIndex()],
             )
         if self.pending:
             self.pending = False
@@ -514,6 +569,7 @@ class Studio(W.QWidget):
         if state["version"] != 1:
             raise ValueError("无法读取该版本的流程")
         pipe = Pipeline(state["nodes"])
+        pipe.check_rate(self.source.hz)
         ids = state["pins"]
         if (
             len(ids) != 2
@@ -545,6 +601,7 @@ class Studio(W.QWidget):
         try:
             fn()
             self.pipe.validate()
+            self.pipe.check_rate(self.source.hz)
         except ValueError as exc:
             self.restore(before)
             self.warn(str(exc))
@@ -733,6 +790,8 @@ class Studio(W.QWidget):
         title.addWidget(name, 1)
         box.addLayout(title)
         detail = "Butterworth  /  SOS" if n.kind in FILTERS else OPS[n.kind][0]
+        if self.source.single and i == 1:
+            detail = "直接输入 · " + self.source.title
         if not n.enabled:
             detail += "    ·    已旁路"
         box.addWidget(label(detail, 12, DIM))
@@ -740,6 +799,10 @@ class Studio(W.QWidget):
         self.spins = {}
         self.response = None
         for key, (caption, default, low, high, step) in OPS[n.kind][2].items():
+            if n.kind == "phase" and self.source.single:
+                continue
+            if n.kind in (*FILTERS, "notch") and key in ("hi", "lo", "freq"):
+                high = min(high, (np.ceil(self.source.hz * 50) - 1) / 100)
             box.addSpacing(6)
             row = layout(horizontal=True, gap=3)
             row.addWidget(label(caption, 12, DIM), 1)
@@ -772,7 +835,7 @@ class Studio(W.QWidget):
         box.addSpacing(4)
         if n.kind in FILTERS:
             box.addWidget(label("幅频响应   ·   −60 至 0 dB", 11, DIM))
-            self.response = Response(n)
+            self.response = Response(n, self.source.hz)
             box.addWidget(self.response)
         notes = {
             "ema": "权重越大，输出越接近当前样本。首次计算使用首点初始化。",
@@ -786,8 +849,14 @@ class Studio(W.QWidget):
             "diff": "当前样本减去指定帧数之前的样本。",
             "mean": "使用当前帧及此前样本计算平均值。",
         }
+        if self.source.single:
+            notes["phase"] = "输入为相位或 IQ 向量，不需要选择通道和距离单元。"
         info = label(
-            notes.get(n.kind, "单向因果滤波，采样率 20 Hz。" if n.kind in FILTERS else "按当前计算区间重新处理。"), 11, DIM
+            notes.get(
+                n.kind, f"单向因果滤波，采样率 {self.source.hz:.4g} Hz。" if n.kind in FILTERS else "按当前计算区间重新处理。"
+            ),
+            11,
+            DIM,
         )
         info.setWordWrap(True)
         box.addWidget(info)
@@ -801,6 +870,8 @@ class Studio(W.QWidget):
         value = low + round((value - low) / step) * step
         if type(default) is float:
             value = round(value, 3)
+        if n.kind in (*FILTERS, "notch") and key in ("lo", "hi", "freq"):
+            value = min(value, float((np.ceil(self.source.hz * 50) - 1) / 100))
         if n.kind == "band":
             if key == "lo":
                 value = min(value, round(n.params["hi"] - 0.01, 2))

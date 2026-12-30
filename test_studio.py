@@ -1,5 +1,5 @@
 """Headless Qt interaction checks with the synthetic recording."""
-from time import monotonic
+from time import monotonic, sleep
 import json
 import unittest
 
@@ -30,7 +30,8 @@ class DesktopTests(unittest.TestCase):
     def wait(self, ms=45):
         start = monotonic()
         while monotonic() - start < ms / 1000 or self.w.pending or self.w.job is not None:
-            QTest.qWait(10)
+            self.app.processEvents()
+            sleep(0.005)
             if monotonic() - start > 6:
                 self.fail("Worker timeout")
         self.app.processEvents()
@@ -139,7 +140,10 @@ class DesktopTests(unittest.TestCase):
         self.wait()
         self.assertEqual(len(w.scopes.data[0]), 1)
         w.go.click()
-        QTest.qWait(320)
+        until = monotonic() + 0.32
+        while monotonic() < until:
+            self.app.processEvents()
+            sleep(0.005)
         w.go.click()
         self.wait()
         self.assertGreater(w.pos, 1)
@@ -149,6 +153,38 @@ class DesktopTests(unittest.TestCase):
         self.wait()
         self.assertAlmostEqual(w.scopes.stop, 900 * 0.05)
         self.assertEqual(len(w.scopes.data[1]), 200)
+
+    def test_import_wizard(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from mmwavelab.import_dialog import ImportDialog
+        from mmwavelab.workspace import Recording
+
+        w = self.w
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "signals.npz"
+            t = np.arange(500) / 25
+            x = np.sin(2 * np.pi * 1.2 * t)
+            np.savez(path, phase=x)
+            dialog = ImportDialog(w, [path])
+            dialog.hz.setValue(25)
+            dialog.preview()
+            self.assertIsNotNone(dialog.capture, dialog.report.text())
+            w.install_source(Recording(dialog.capture))
+            self.wait()
+            self.assertTrue(w.scopes.single)
+            self.assertEqual(w.scopes.freq[-1], 12.5)
+            np.testing.assert_allclose(w.scopes.raw, x[:250])
+            self.assertAlmostEqual(w.scopes.stop, 9.96)
+            w.select(1)
+            self.assertFalse(w.sliders)
+            w.window.setCurrentIndex(3)
+            w.scrub(499)
+            self.wait()
+            self.assertEqual(len(w.scopes.data[0]), 500)
+            w.install_source(Recording(None))
+            self.wait()
+            self.assertFalse(w.scopes.single)
 
     def test_search_and_insert(self):
         w = self.w
