@@ -6,6 +6,7 @@ from time import perf_counter
 import numpy as np
 from scipy.signal import detrend, find_peaks
 from .reference import Track
+from .plugins import ESTIMATORS
 
 BANDS = {"br": (0.1, 0.5), "hr": (0.8, 2.0)}
 
@@ -46,6 +47,24 @@ class Target:
     track: Track | None = None
     synthetic: bool = False
     slot: str = ""
+    method: str = "spectrum"
+
+    def predict(self, x, fs):
+        if self.method == "spectrum":
+            return estimate(x, fs, self.kind)
+        sample = np.array(x, dtype=float, copy=True)
+        sample.setflags(write=False)
+        v = ESTIMATORS[self.method][1](sample, fs, self.kind)
+        if v is None:
+            return None
+        if (
+            isinstance(v, (bool, np.bool_))
+            or not isinstance(v, (float, int, np.floating, np.integer))
+            or not np.isfinite(v)
+            or not 0 < v < fs * 30
+        ):
+            raise ValueError("估计器应返回正的有限速率或 None")
+        return float(v)
 
     def rate(self, start, stop):
         if self.track is not None:
@@ -99,7 +118,7 @@ def evaluate(source, pipe, pins, targets, seconds, step, cancel, progress):
             return []
         start = (end - width + 1) / fs
         stop = (end + 1) / fs
-        rates = [estimate(result[0][node][-width:], fs, t.kind) for node, t in zip(pins, targets)]
+        rates = [t.predict(result[0][node][-width:], fs) for node, t in zip(pins, targets)]
         elapsed = 1000 * (perf_counter() - begin)
         for j, (node, target, rate) in enumerate(zip(pins, targets, rates)):
             harmonic = None
@@ -129,7 +148,16 @@ def export(path, rows, targets, fs, step):
     with open(path, "x", encoding="utf-8-sig", newline="") as file:
         writer = csv.writer(file)
         writer.writerow(
-            [*Row.__annotations__, "error", "source", "offset_s", "drift_ppm", "hz", "step_s"]
+            [
+                *Row.__annotations__,
+                "error",
+                "source",
+                "offset_s",
+                "drift_ppm",
+                "hz",
+                "step_s",
+                "estimator",
+            ]
         )
         for row in rows:
             t = targets["AB".index(row.pin)]
@@ -143,5 +171,6 @@ def export(path, rows, targets, fs, step):
                     tr.ppm if tr else None,
                     fs,
                     round(step * fs) / fs,
+                    t.method,
                 ]
             )

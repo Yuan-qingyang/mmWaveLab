@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mmwavelab"
+version = "1.0.0"
+description = "Local mmWave signal workbench with visual workflows, reference alignment and evaluation"
+readme = "README.md"
+requires-python = ">=3.10,<3.14"
+license = {file = "LICENSE"}
+dynamic = ["dependencies"]
+
+[project.gui-scripts]
+mmwavelab = "studio:main"
+
+[project.scripts]
+mmwavelab-batch = "mmwavelab.batch:main"
+
+[tool.setuptools]
+packages = ["mmwavelab"]
+py-modules = ["studio"]
+
+[tool.setuptools.dynamic]
+dependencies = {file = ["requirements.txt"]}
+
+[tool.setuptools.package-data]
+mmwavelab = ["phase_difference.json"]

@@ -45,6 +45,27 @@ class DesktopTests(unittest.TestCase):
         QTest.mouseRelease(widget, Qt.LeftButton, pos=end.toPoint())
         self.wait()
 
+    def test_live_start_stop(self):
+        from mmwavelab.live_ui import Monitor
+
+        w = self.w
+        d = Monitor(w)
+        d.setAttribute(Qt.WA_DontShowOnScreen)
+        d.show()
+        self.addCleanup(d.reject)
+        d.toggle()
+        start = monotonic()
+        while d.scopes.data is None:
+            self.wait()
+            self.assertLess(monotonic() - start, 6)
+        d.change_bin(9)
+        self.assertEqual(w.pipe.nodes[1].params["bin"], 8)
+        d.toggle()
+        while d.source is not None:
+            self.wait()
+            self.assertLess(monotonic() - start, 8)
+        self.assertTrue(d.run.isEnabled())
+
     def test_theme_roundtrip(self):
         from unittest.mock import patch
         from mmwavelab import theme

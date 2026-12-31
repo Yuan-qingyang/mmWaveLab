@@ -5,6 +5,14 @@
 !LICENSE
 !requirements.txt
 !studio.py
+!pyproject.toml
+!docs/live.png
+!examples/autocorrelation.py
+!mmwavelab/phase_difference.json
+!stress_stream.py
+!start_windows.cmd
+/build/
+/dist/
 !build_native.py
 !test_*.py
 !mmwavelab/*.py

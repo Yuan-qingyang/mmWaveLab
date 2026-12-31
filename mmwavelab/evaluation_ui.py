@@ -1,5 +1,8 @@
 """Batch assessment for the current pair of observation nodes."""
 from threading import Event
+from dataclasses import replace
+from .plugins import ESTIMATORS
+from .report import report
 
 from .theme import A, B, C, DIM, INK, W, Qt, Combo, layout, label, button, panel
 from .pipeline import Pipeline
@@ -49,6 +52,8 @@ class Evaluation(W.QDialog):
             self.options.append(Target(kind, slot="none"))
             names.append(name + "  /  仅估计")
         self.selectors = []
+        self.methods = []
+        self.ids = ["spectrum", *ESTIMATORS]
         self.metrics = []
         for j, color in enumerate((A, B)):
             frame = panel()
@@ -67,6 +72,9 @@ class Evaluation(W.QDialog):
             sel = Combo(names, next(i for i, t in enumerate(self.options) if t.kind == kind))
             self.selectors.append(sel)
             col.addWidget(sel)
+            method = Combo(["频谱主峰"] + [ESTIMATORS[k][0] for k in self.ids[1:]])
+            self.methods.append(method)
+            col.addWidget(method)
             metric = layout(horizontal=True)
             col.addLayout(metric)
             values = []
@@ -78,7 +86,7 @@ class Evaluation(W.QDialog):
                 cell.addWidget(v)
                 values.append(v)
             self.metrics.append(values)
-        self.controls = [self.window, self.step, *self.selectors]
+        self.controls = [self.window, self.step, *self.selectors, *self.methods]
         for ctrl in self.controls:
             ctrl.currentIndexChanged.connect(self.clear)
         self.note = label("按窗口计算频谱主峰。参考仅接受速率列，波形请先在工作台对齐。", 12, DIM)
@@ -99,6 +107,8 @@ class Evaluation(W.QDialog):
         foot.addWidget(label("单位 · 次/min     双击定位窗末     CSV 含参考值，请妥善保管", 12, DIM))
         foot.addStretch()
         self.save = button("save", "保存全部窗口", " 导出 CSV", self.write, "solid", A)
+        self.report_btn = button("list", "导出含参考速率的 Markdown 报告", " 报告", self.write_report, "solid", A)
+        foot.addWidget(self.report_btn)
         foot.addWidget(self.save)
         foot.addWidget(button("", "关闭", "关闭", self.reject))
         self.clear()
@@ -107,6 +117,7 @@ class Evaluation(W.QDialog):
         self.rows = []
         self.table.setRowCount(0)
         self.save.setEnabled(False)
+        self.report_btn.setEnabled(False)
         for group in self.metrics:
             for v in group:
                 v.setText("—")
@@ -118,7 +129,10 @@ class Evaluation(W.QDialog):
             return
         self.clear()
         self.cancel.clear()
-        self.targets = [self.options[s.currentIndex()] for s in self.selectors]
+        self.targets = [
+            replace(self.options[s.currentIndex()], method=self.ids[m.currentIndex()])
+            for s, m in zip(self.selectors, self.methods)
+        ]
         self.progress = (0, 0)
         for ctrl in self.controls:
             ctrl.setEnabled(False)
@@ -184,6 +198,7 @@ class Evaluation(W.QDialog):
                 + ("    ·    表格仅显示前 500 窗" if len(rows) > 1000 else "")
             )
             self.save.setEnabled(True)
+            self.report_btn.setEnabled(True)
         except Exception as exc:
             self.note.setText(str(exc)[:95])
 
@@ -191,6 +206,18 @@ class Evaluation(W.QDialog):
         self.host.window.setCurrentIndex(self.window.currentIndex() + 1)
         self.host.scrub(round(self.rows[i].end_s * self.host.source.hz) - 1)
         self.accept()
+
+    def write_report(self):
+        path, _ = W.QFileDialog.getSaveFileName(self, "导出含参考值的报告", "evaluation.md", "Markdown (*.md)")
+        if not path:
+            return
+        try:
+            report(path, self.rows, self.targets, self.host.source.hz, int(self.step.currentText()))
+            self.note.setText("报告已导出")
+        except FileExistsError:
+            self.note.setText("文件已存在，请使用新文件名")
+        except OSError as exc:
+            self.note.setText(str(exc)[:95])
 
     def write(self):
         path, _ = W.QFileDialog.getSaveFileName(self, "导出含参考速率的评估结果", "evaluation.csv", "CSV (*.csv)")

@@ -1,11 +1,11 @@
 """Desktop workspace. GUI changes are transactional and never run the DSP on Qt's thread."""
-from collections import OrderedDict
+from .recording import Recording
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from time import perf_counter
-import json
+from .workflows import parse, save_workflow, load_workflow
 import numpy as np
-from .adc import FrontEnd
+
 from . import theme
 from .plugins import SOURCES, EXPORTERS, filters
 from .theme import (
@@ -28,7 +28,7 @@ from .theme import (
     Combo,
     Slider,
 )
-from .pipeline import Pipeline, OPS, FILTERS, FS
+from .pipeline import Pipeline, OPS, FILTERS
 from .hub import Hub
 from .reference_ui import Alignment
 from .imports import Capture
@@ -37,71 +37,13 @@ from .charts import Scopes, Response
 from .editor import ListView, Canvas, Library, tint
 
 
-class Recording:
-    """Worker-owned bounded range-profile cache, keyed by the frame index."""
-
-    def __init__(self, path, backend="auto"):
-        self.capture = path if isinstance(path, Capture) else None
-        self.single = bool(self.capture and self.capture.single)
-        self.hz = self.capture.profile.hz if self.capture else FS
-        self.period = 1 / self.hz
-        self.paths = self.capture.paths if self.capture else ([path] if path else [])
-        self.path = self.paths[0] if self.paths else None
-        self.op = self.capture.op if self.capture else FrontEnd(backend)
-        self.cache = OrderedDict()
-        self.last_pos = None
-        self.outputs = {}
-        if self.capture:
-            self.title = self.capture.kind
-            self.reader = self.capture.reader
-            self.count = self.capture.count
-            if not 0 < self.count < 2**31:
-                raise ValueError("帧数超出支持范围")
-            return
-        ext = path.suffix.lower() if path else ""
-        if ext not in SOURCES or (path and not ext):
-            raise ValueError("Unsupported source")
-        self.title, opener = SOURCES[ext]
-        self.count, self.reader = opener(path, self.op)
-        if type(self.count) is not int or not 0 < self.count < 2**31:
-            raise ValueError("Invalid frame count")
-
-    def read(self, i):
-        z = np.asarray(self.reader(i))
-        if self.single:
-            if z.ndim or not np.isfinite(z):
-                raise ValueError(f"第 {i+1} 帧无效")
-            return z.copy()
-        if z.shape != (12, 20) or not np.iscomplexobj(z) or not np.isfinite(z).all():
-            raise ValueError("Expected finite complex 12 x 20 frame")
-        return z.copy()
-
-    def run(self, pipe, pos, seconds, cancel):
-        rows = []
-        for i in range(max(0, pos + 1 - round(self.hz * 30)), pos + 1):
-            if cancel():
-                return
-            if i not in self.cache:
-                self.cache[i] = self.read(i)
-                if len(self.cache) > max(1200, round(self.hz * 30)):
-                    self.cache.popitem(last=False)
-            rows.append(self.cache[i])
-        cube = np.stack(rows)
-        start = perf_counter()
-        if pos != self.last_pos:
-            self.outputs.clear()
-            self.last_pos = pos
-        out = pipe.evaluate(cube, self.outputs, self.hz)
-        return out, cube, pos, seconds, 1000 * (perf_counter() - start)
-
-
 class Studio(W.QWidget):
     def __init__(self, path=None):
         super().__init__()
         self.setObjectName("main")
         self.setStyleSheet(theme.stylesheet())
         self.setWindowIcon(icon("wave", A, 32))
-        self.setWindowTitle("mmWaveLab 0.5   /   信号分析工作台")
+        self.setWindowTitle("mmWaveLab 1.0   /   信号分析工作台")
         self.resize(1490, 920)
         self.setMinimumSize(1100, 700)
         self.refs = [None, None]
@@ -156,6 +98,7 @@ class Studio(W.QWidget):
             ("Ctrl+I", self.open_adc),
             ("Ctrl+R", self.align),
             ("Ctrl+G", self.assess),
+            ("Ctrl+L", self.monitor),
             ("Space", self.toggle_play),
             ("Esc", self.escape),
         ]:
@@ -205,6 +148,14 @@ class Studio(W.QWidget):
         theme.refresh_theme(self)
         self.setWindowIcon(icon("wave", A, 32))
         self.logo.setPixmap(self.windowIcon().pixmap(32, 32))
+
+    def monitor(self):
+        from .live_ui import Monitor
+
+        self.pause()
+        dialog = Monitor(self)
+        dialog.exec()
+        dialog.deleteLater()
 
     def assess(self):
         from .evaluation_ui import Evaluation
@@ -337,6 +288,7 @@ class Studio(W.QWidget):
         h = layout(foot, True, (14, 11, 14, 11), 8)
         self.filebtn = button("folder", "打开信号文件", slot=self.open_adc, color=BLUE)
         h.addWidget(self.filebtn)
+        h.addWidget(button("radar", "在线监测  Ctrl+L", " 在线", self.monitor, "solid", A))
         self.filename = label("", 12, INK, True)
         h.addWidget(self.filename)
         h.addSpacing(12)
@@ -622,17 +574,7 @@ class Studio(W.QWidget):
         )
 
     def restore(self, state):
-        if state["version"] != 1:
-            raise ValueError("无法读取该版本的流程")
-        pipe = Pipeline(state["nodes"])
-        pipe.check_rate(self.source.hz)
-        ids = state["pins"]
-        if (
-            len(ids) != 2
-            or any(type(i) is not int or i not in pipe.nodes for i in [*ids, state["selected"]])
-            or state["window"] not in range(4)
-        ):
-            raise ValueError("无效的观测设置")
+        pipe, ids = parse(state, self.source.hz)
         positions = {
             int(i): P(x, y) for i, (x, y) in state["positions"].items() if abs(x) < 1e6 and abs(y) < 1e6
         }
@@ -720,9 +662,7 @@ class Studio(W.QWidget):
                 if self.protected(Path(path)):
                     self.warn("不能覆盖输入文件")
                     return
-                Path(path).write_text(
-                    json.dumps(self.snapshot(), ensure_ascii=False, indent=2), encoding="utf8"
-                )
+                save_workflow(path, self.snapshot())
                 self.tip.setText("已保存   " + Path(path).name[:28])
             except OSError as exc:
                 self.warn(str(exc))
@@ -734,7 +674,7 @@ class Studio(W.QWidget):
         if path:
             before = self.snapshot()
             try:
-                self.restore(json.loads(Path(path).read_text(encoding="utf-8-sig")))
+                self.restore(load_workflow(path))
                 self.remember(before)
             except (OSError, KeyError, AttributeError, TypeError, ValueError, OverflowError) as exc:
                 self.restore(before)

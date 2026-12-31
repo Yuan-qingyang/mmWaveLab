@@ -93,6 +93,8 @@ class Hub(W.QDialog):
             self.hint.setText("一键套用流程，保留当前数据和回放位置。Ctrl+Z 可恢复上一次配置。")
             self.note.setText("本地模板不包含信号和文件路径，不会自动加载插件。")
             path = Path(__file__).resolve().parents[1] / "examples" / "phase_difference.json"
+            if not path.exists():
+                path = Path(__file__).with_name("phase_difference.json")
             if path.exists():
                 self.row(
                     "相位差分对照",

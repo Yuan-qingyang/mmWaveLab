@@ -15,6 +15,7 @@ class PluginTests(unittest.TestCase):
             plugins.EXPORTERS,
             plugins.SOURCES,
             plugins.LOADED,
+            plugins.ESTIMATORS,
         ):
             saved = patch.dict(table)
             saved.start()
@@ -22,6 +23,21 @@ class PluginTests(unittest.TestCase):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
+
+    def test_estimator(self):
+        from mmwavelab.evaluation import Target
+
+        extension = plugins.load(Path(__file__).parent / "examples/autocorrelation.py")
+        target = Target("hr", method="example.acf")
+        self.assertAlmostEqual(target.predict(np.sin(2 * np.pi * np.arange(400) / 16), 20), 75)
+        extension.toggle()
+        self.assertNotIn("example.acf", plugins.ESTIMATORS)
+        extension.toggle()
+        registry = plugins.Registry()
+        registry.estimator("bad.rate", "bad", lambda *args: np.nan)
+        registry.commit()
+        with self.assertRaises(ValueError):
+            Target("br", method="bad.rate").predict([1, 2], 20)
 
     def test_gain(self):
         example = Path(__file__).parent / "examples/gain.py"

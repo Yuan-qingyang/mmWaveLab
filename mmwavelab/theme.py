@@ -3,7 +3,7 @@ try:
     from PySide6 import QtCore as C, QtGui as G, QtWidgets as W
 
     Shortcut = G.QShortcut
-except ImportError:
+except ModuleNotFoundError:
     from PyQt5 import QtCore as C, QtGui as G, QtWidgets as W
 
     Shortcut = W.QShortcut

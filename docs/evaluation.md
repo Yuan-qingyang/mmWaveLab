@@ -22,3 +22,17 @@
 ## 导出与隐私
 
 界面最多列出前 500 窗，统计与 CSV 覆盖全部完整窗口。评估导出只创建新文件，包含节点编号、时间范围、估计、参考、谐波、耗时、误差、参考类型、偏移、漂移、采样率和实际步长。空白表示无值。请另存流程以保留参数，并将结果保存在私人目录。工作台 Ctrl+E 仍仅导出当前 A/B 波形。
+
+## 批量实验和报告
+
+Ctrl+G 支持每路独立选择估计器。评估完成后可将所有窗口写入 Markdown 报告或 CSV，两者都可能包含参考速率。不要分享到公开仓库。报告不包含原始路径，流程和输入请分别保管。
+
+在源码根目录运行以下示例，每次使用新的输出目录。安装 wheel 后也可使用 `mmwavelab-batch` 代替 `python -m mmwavelab.batch`。
+
+```sh
+python -m mmwavelab.batch --demo --out demo-results
+python -m mmwavelab.batch --demo --workflow examples/phase_difference.json --targets hr hr --plugin examples/autocorrelation.py --methods spectrum example.acf --out compare-results
+python -m mmwavelab.batch a.npy b.npy --profile profile.json --window 20 --step 5 --out phase-results
+```
+
+每个文件代表一条独立记录，共用导入向导保存的参数 JSON，分片请先在工作台导入。目标顺序默认为 br、hr。演示使用固定真值，文件批处理仅估计，不套用标签。真实参考评分请用图形界面。输出按输入序号命名，每条记录一份 CSV 和一份 Markdown。单个文件失败继续下一条，任何失败最终返回非零状态。终端报错可能包含本地路径。

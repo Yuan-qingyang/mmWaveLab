@@ -7,7 +7,8 @@ from mmwavelab.workspace import Studio, W
 from mmwavelab.plugins import load
 from mmwavelab.imports import Capture, Profile
 
-if __name__ == "__main__":
+
+def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("files", type=Path, nargs="*")
     parser.add_argument("--profile", type=Path, help="JSON capture settings saved by the import wizard")
@@ -39,3 +40,7 @@ if __name__ == "__main__":
     win.resize(min(1490, screen.width() - 30), min(920, screen.height() - 60))
     win.show()
     sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()

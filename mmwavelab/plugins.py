@@ -12,6 +12,7 @@ FUNCTIONS = {}
 SOURCES = {}
 EXPORTERS = {}
 LOADED = {}
+ESTIMATORS = {}
 
 
 @dataclass
@@ -78,6 +79,17 @@ class Registry:
                 raise ValueError(name)
         self._stage(OPS, key, (title, glyph, fields))
         self._stage(FUNCTIONS, key, fn)
+
+    def estimator(self, key, title, fn):
+        if (
+            not re.fullmatch(r"[a-z][a-z0-9_.]{0,47}", key)
+            or key == "spectrum"
+            or not isinstance(title, str)
+            or not 0 < len(title) <= 30
+            or not callable(fn)
+        ):
+            raise ValueError("Invalid estimator")
+        self._stage(ESTIMATORS, key, (title, fn))
 
     def source(self, ext, title, fn):
         self._file(SOURCES, ext, title, fn)
