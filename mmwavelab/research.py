@@ -4,6 +4,7 @@ import numpy as np
 from scipy import signal
 from .pipeline import Pipeline, OPS
 from .evaluation import BANDS
+from .events import blocked
 
 MODES = ["参数扫描", "消融实验", "距离单元", "时频分析", "论文绘图"]
 WINDOW = "window_s"
@@ -101,10 +102,14 @@ def run_trials(src, pipe, pin, target, cfg, cancel, progress):
     ends = range(width - 1, src.count, hop)
     # Keep only current-window outputs. Statistics grow with variants, not duration.
     stats = np.zeros((len(plans), 9))
+    kept = 0
     for j, end in enumerate(ends):
         if cancel():
             return
-        result = src.run(pipe, end, cfg["window"], cancel)
+        if blocked(src.events, (end + 1 - width) / fs, (end + 1) / fs):
+            continue
+        kept += 1
+        result = src.run(pipe, end, cfg["window"], cancel, clean=True)
         if not result:
             return
         base, cube = result[:2]
@@ -139,13 +144,15 @@ def run_trials(src, pipe, pin, target, cfg, cancel, progress):
                 channel, idx = (p.nodes[1].params[key] for key in ("channel", "bin"))
                 s[8] += abs(cube[-1, channel, idx])
         progress(j + 1, len(ends))
+    if not kept:
+        raise ValueError("所有窗口均与排除区间重叠")
     rows = []
     for ch, (_, n), s in zip(changes, plans, stats):
         rows.append(
             dict(
                 change=ch,
                 seconds=n / fs,
-                windows=len(ends),
+                windows=kept,
                 estimated=int(s[2]),
                 paired=int(s[3]),
                 mae=float(s[4] / s[3]) if s[3] else None,
@@ -153,7 +160,7 @@ def run_trials(src, pipe, pin, target, cfg, cancel, progress):
                 delta=float(s[6] / s[7]) if s[7] else None,
                 common=int(s[7]),
                 focus=float(s[0] / s[1]) if s[1] else None,
-                magnitude=float(s[8] / len(ends)) if not src.single else None,
+                magnitude=float(s[8] / kept) if not src.single else None,
             )
         )
     return rows
@@ -164,7 +171,31 @@ def transform(x, fs, method, kind, seconds, start):
 
     lo, hi = BANDS[kind]
     x = signal.detrend(np.asarray(x, dtype=float))
-    if method == "STFT":
+    if method in ("HHT", "SST"):
+        from .methods import imfs
+
+        f = np.linspace(lo, hi, 96)
+        if method == "HHT":
+            modes = list(imfs(x))
+            if not modes:
+                raise ValueError("未检测到可用 IMF")
+            z = signal.hilbert(np.asarray(modes))
+            t = np.arange(len(x)) / fs
+        else:
+            n = round(fs * seconds)
+            if len(x) < n + 2:
+                raise ValueError("重分配需要至少一个分析窗和两帧额外样本")
+            if (len(x) - n + 1) * (n // 2 + 1) > 4_000_000:
+                raise ValueError("请缩短重分配分析段")
+            bins, t, z = signal.stft(x, fs, nperseg=n, noverlap=n - 1, boundary=None, padded=False)
+            z = z[(bins >= max(0, lo - 2 / seconds)) & (bins <= hi + 2 / seconds)]
+        freq = np.angle(z[:, 1:] * z[:, :-1].conj()) * fs / (2 * np.pi)
+        t = (t[1:] + t[:-1]) / 2
+        power = np.zeros((len(f), len(t)))
+        rows, cols = np.nonzero((freq >= lo) & (freq <= hi))
+        bins = np.rint((freq[rows, cols] - lo) / (hi - lo) * (len(f) - 1)).astype(int)
+        np.add.at(power, (bins, cols), abs(z[rows, cols]) ** 2)
+    elif method == "STFT":
         n = round(fs * seconds)
         if n > len(x):
             raise ValueError("分析段短于 STFT 窗，请加长分析段或减小窗长")

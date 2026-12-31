@@ -122,7 +122,7 @@ class Hub(W.QDialog):
             self.action.setText(" 加载本地插件")
             self.hint.setText("插件仅在本次启动中有效。停用会撤销功能注册，不能撤销插件已执行的代码。")
             self.note.setText("正在使用的节点和文件源受保护。停用后，依赖该插件的历史操作需要先重新启用。")
-            self.row("内置组件", "14 种处理算法   ·   模拟源、ADC、CSV", [label("内置", 12, A)])
+            self.row("内置组件", "算法与估计器   ·   模拟源、ADC、CSV、MAT", [label("内置", 12, A)])
             for ext in plugins.LOADED.values():
                 b = button(
                     "power",

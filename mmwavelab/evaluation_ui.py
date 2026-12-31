@@ -294,7 +294,14 @@ class Evaluation(W.QDialog):
         if not path:
             return
         try:
-            report(path, self.rows, self.targets, self.host.source.hz, int(self.step.currentText()))
+            report(
+                path,
+                self.rows,
+                self.targets,
+                self.host.source.hz,
+                int(self.step.currentText()),
+                self.host.source.events,
+            )
             self.feedback.setText("报告已导出")
         except FileExistsError:
             self.feedback.setText("文件已存在，请使用新文件名")

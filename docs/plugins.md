@@ -6,6 +6,18 @@
 
 运行 `python studio.py --plugin examples/gain.py`，再按 Ctrl+K 搜索“增益”。可重复传入 --plugin。文件必须声明 `API = 1`，并提供 `register(api)`。插件由当前用户在本机显式执行，拥有 Python 进程权限，没有沙箱。只运行已审阅的代码。打开 JSON 流程不会安装或执行插件文件。
 
+## 2.0 插件开发工具
+
+在仓库根目录创建一个同时注册算法和看板曲线的样例。生成器拒绝覆盖已有文件。检查命令会执行目标代码，审阅后才能传入 --trusted。
+
+```sh
+python -m mmwavelab.sdk init my_plugin.py
+python -m mmwavelab.sdk check my_plugin.py --trusted
+python studio.py --demo --plugin my_plugin.py
+```
+
+安装 wheel 后也可使用 `mmwavelab-plugin`。在 Ctrl+J 的图表下拉框选择「插件 · A minus B」。用 `api.view(key, title, fn)` 注册，函数 `fn(nodes, fs, pins)` 接收按节点 ID 编号的只读副本、采样率和 A/B 编号，返回与输入等长的有限一维实数序列。显示时截取末尾可见段。看板回调在界面线程执行，请保持轻量。检查工具验证短窗和普通窗的算法与曲线输出，并对估计器检查两种目标。文件适配器只检查注册，真实格式需要单独测试。
+
 ## 算法
 
 ```python

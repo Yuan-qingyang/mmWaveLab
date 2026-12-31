@@ -19,6 +19,7 @@ class Recording:
         self.paths = self.capture.paths if self.capture else ([path] if path else [])
         self.path = self.paths[0] if self.paths else None
         self.op = self.capture.op if self.capture else FrontEnd(backend)
+        self.events = []
         self.cache = OrderedDict()
         self.last_pos = None
         self.outputs = {}
@@ -47,9 +48,14 @@ class Recording:
             raise ValueError("Expected finite complex 12 x 20 frame")
         return z.copy()
 
-    def run(self, pipe, pos, seconds, cancel):
+    def run(self, pipe, pos, seconds, cancel, *, clean=False):
         rows = []
-        for i in range(max(0, pos + 1 - round(self.hz * 30)), pos + 1):
+        start = max(0, pos + 1 - round(self.hz * 30))
+        if clean:
+            for event in self.events:
+                if event.exclude and event.stop <= (pos + 1) / self.hz:
+                    start = max(start, int(np.ceil(event.stop * self.hz - 1e-9)))
+        for i in range(start, pos + 1):
             if cancel():
                 return
             if i not in self.cache:
@@ -58,9 +64,9 @@ class Recording:
                     self.cache.popitem(last=False)
             rows.append(self.cache[i])
         cube = np.stack(rows)
-        start = perf_counter()
-        if pos != self.last_pos:
+        begin = perf_counter()
+        if (start, pos) != self.last_pos:
             self.outputs.clear()
-            self.last_pos = pos
+            self.last_pos = (start, pos)
         out = pipe.evaluate(cube, self.outputs, self.hz)
-        return out, cube, pos, seconds, 1000 * (perf_counter() - start)
+        return out, cube, pos, seconds, 1000 * (perf_counter() - begin)

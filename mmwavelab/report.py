@@ -8,11 +8,11 @@ def fmt(v):
     return "—" if v is None else f"{v:.3f}"
 
 
-def report(path, rows, targets, fs, step):
+def report(path, rows, targets, fs, step, events=()):
     lines = [
         f"# mmWaveLab {__version__} · A/B 评估",
         "",
-        f"采样率 {fs:g} Hz，窗长 {rows[0].end_s:.4g} 秒，步长 {round(step*fs)/fs:.4g} 秒。速率单位为次/min。",
+        f"采样率 {fs:g} Hz，窗长 {rows[0].end_s-rows[0].start_s:.4g} 秒，步长 {round(step*fs)/fs:.4g} 秒。速率单位为次/min。",
         "",
         "| 观测 | 节点 | 目标 | 估计器 | 参考 | 有效 / 总窗 | 覆盖率 | MAE | RMSE |",
         "|---|---|---|---|---|---|---|---|---|",
@@ -50,5 +50,21 @@ def report(path, rows, targets, fs, step):
         lines.append(
             f"| {r.start_s:.3f} – {r.end_s:.3f} | {r.pin} | {fmt(r.estimate)} | {fmt(r.reference)} | {fmt(r.error)} | {r.harmonic or '—'} | {r.elapsed_ms:.2f} |"
         )
+    if events:
+        from .events import stratify
+
+        lines += [
+            "",
+            "## 事件分层",
+            "与排除区间重叠的评估窗已剔除。仅计完整落入同一标签的窗口。",
+            "",
+            "| 标签 | 观测 | 总窗 | 有效 | MAE | RMSE |",
+            "|---|---|---|---|---|---|",
+        ]
+        for name, pin, n, valid, mae, rmse in stratify(rows, events):
+            import html
+
+            name = html.escape(name).replace("|", "/").replace("\n", " ")
+            lines.append(f"| {name} | {pin} | {n} | {valid} | {fmt(mae)} | {fmt(rmse)} |")
     with open(path, "x", encoding="utf8") as file:
         file.write("\n".join(lines) + "\n")

@@ -124,7 +124,7 @@ class Timeline(W.QWidget):
         text(
             p,
             R(94, 63, self.width() - 180, 20),
-            f"0 s    ·    每行独立刻度    ·    紫色为缺失    ·    点击定位原始窗口",
+            f"{self.rows[0].start_s:g} s   ·   按有效窗排列，省略排除段   ·   紫色为缺失   ·   点击定位",
             DIM,
             11,
         )

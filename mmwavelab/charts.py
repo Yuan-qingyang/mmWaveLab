@@ -295,6 +295,21 @@ class Scopes(W.QWidget):
                     else [f"{self.start:.2f}s", f"{self.stop:.2f}s"],
                 )
                 stroke(p, r, data, lo, hi, c)
+                for event in getattr(getattr(self.host, "source", None), "events", ()):
+                    left, right = max(self.start, event.start), min(self.stop, event.stop)
+                    if right > left:
+                        scale = r.width() / (self.stop - self.start)
+                        tint = Color("#e45a49" if event.exclude else "#1f97ca")
+                        tint.setAlpha(42)
+                        p.fillRect(
+                            R(
+                                r.left() + (left - self.start) * scale,
+                                r.top(),
+                                (right - left) * scale,
+                                r.height(),
+                            ),
+                            tint,
+                        )
                 p.setPen(Qt.NoPen)
                 p.setBrush(Color(c))
                 p.drawEllipse(P(r.right(), r.bottom() - (data[-1] - lo) * r.height() / (hi - lo)), 3, 3)

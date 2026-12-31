@@ -6,6 +6,7 @@ from time import perf_counter
 import numpy as np
 from scipy.signal import detrend, find_peaks
 from .reference import Track
+from .events import blocked
 from .plugins import ESTIMATORS
 
 BANDS = {"br": (0.1, 0.5), "hr": (0.8, 2.0)}
@@ -112,8 +113,13 @@ def evaluate(source, pipe, pins, targets, seconds, step, cancel, progress):
     for i, end in enumerate(windows):
         if cancel():
             return []
+        if blocked(getattr(source, "events", ()), (end + 1 - width) / fs, (end + 1) / fs):
+            progress(i + 1, len(windows))
+            continue
         begin = perf_counter()
-        result = source.run(pipe, end, seconds, cancel)
+        result = source.run(
+            pipe, end, seconds, cancel, **({"clean": True} if getattr(source, "events", ()) else {})
+        )
         if result is None:
             return []
         start = (end - width + 1) / fs
@@ -125,7 +131,7 @@ def evaluate(source, pipe, pins, targets, seconds, step, cancel, progress):
             other = rates[1 - j]
             if target.kind == "hr" and targets[1 - j].kind == "br" and other and rate:
                 harmonic = next(
-                    (m for m in (2, 3, 4) if abs(m * other - rate) <= 30 / (stop - start)), None
+                    (m for m in (2, 3, 4, 5) if abs(m * other - rate) <= 30 / (stop - start)), None
                 )
             rows.append(
                 Row(
@@ -141,6 +147,8 @@ def evaluate(source, pipe, pins, targets, seconds, step, cancel, progress):
                 )
             )
         progress(i + 1, len(windows))
+    if not rows:
+        raise ValueError("所有窗口均与排除区间重叠")
     return rows
 
 

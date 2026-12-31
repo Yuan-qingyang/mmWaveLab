@@ -134,7 +134,18 @@ class Lab(W.QDialog):
             "图表指标",
             combo([("mae", "MAE ↓"), ("rmse", "RMSE ↓"), ("focus", "功率集中度 ↑"), ("magnitude", "平均幅度")]),
         )
-        add("method", "变换", combo([("STFT", "STFT"), ("CWT", "Morlet CWT")]))
+        add(
+            "method",
+            "变换",
+            combo(
+                [
+                    ("STFT", "STFT"),
+                    ("CWT", "Morlet CWT"),
+                    ("HHT", "Hilbert–Huang"),
+                    ("SST", "STFT 频率重分配"),
+                ]
+            ),
+        )
         add("segment", "分段 / s", combo([(n, str(n)) for n in (5, 2, 8, 10, 15)]))
         add("paper", "内容", combo([(0, "波形与频谱"), (1, "A/B 波形"), (2, "归一化频谱")]))
         add("family", "字体", combo([("DejaVu Sans", "Sans"), ("DejaVu Serif", "Serif")]))
@@ -278,7 +289,7 @@ class Lab(W.QDialog):
         self.widgets["metric"].setCurrentIndex(2 if self.val("ref") == "none" else 0)
 
     def segment(self):
-        self.widgets["segment"].setEnabled(self.val("method") == "STFT")
+        self.widgets["segment"].setEnabled(self.val("method") in ("STFT", "SST"))
 
     def switch(self, i):
         if self.mode == 5 and i != 5:

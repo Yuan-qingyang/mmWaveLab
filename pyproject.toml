@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mmwavelab"
-version = "1.2.0"
+version = "2.0.0"
 description = "Local mmWave signal workbench with visual workflows, reference alignment and evaluation"
 readme = "README.md"
 requires-python = ">=3.10,<3.14"
@@ -15,6 +15,7 @@ dynamic = ["dependencies"]
 mmwavelab = "studio:main"
 
 [project.scripts]
+mmwavelab-plugin = "mmwavelab.sdk:main"
 mmwavelab-batch = "mmwavelab.batch:main"
 
 [tool.setuptools]

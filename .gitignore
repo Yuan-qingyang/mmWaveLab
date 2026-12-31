@@ -8,6 +8,8 @@
 !pyproject.toml
 !docs/live.png
 !docs/lab.png
+!docs/study.png
+!docs/diagnosis.png
 !stress_lab.py
 !examples/autocorrelation.py
 !mmwavelab/phase_difference.json

@@ -13,6 +13,7 @@ SOURCES = {}
 EXPORTERS = {}
 LOADED = {}
 ESTIMATORS = {}
+VIEWS = {}
 
 
 @dataclass
@@ -91,6 +92,16 @@ class Registry:
             raise ValueError("Invalid estimator")
         self._stage(ESTIMATORS, key, (title, fn))
 
+    def view(self, key, title, fn):
+        if (
+            not re.fullmatch(r"[a-z][a-z0-9_.]{0,47}", key)
+            or not callable(fn)
+            or not isinstance(title, str)
+            or not 0 < len(title) <= 30
+        ):
+            raise ValueError("Invalid dashboard view")
+        self._stage(VIEWS, key, (title, fn))
+
     def source(self, ext, title, fn):
         self._file(SOURCES, ext, title, fn)
 
@@ -156,5 +167,14 @@ def filters(table):
 core = Registry()
 core.source(".bin", "ADC", adc_file)
 core.exporter(".csv", "CSV", csv_file)
+
+
+def mat_file(path, t, a, b):
+    from scipy.io import savemat
+
+    savemat(str(path), dict(time_s=t, a_rad=a, b_rad=b), oned_as="column")
+
+
+core.exporter(".mat", "MATLAB", mat_file)
 core.commit()
 SOURCES[""] = ("模拟信号", synthetic)

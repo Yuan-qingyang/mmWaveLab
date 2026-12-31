@@ -43,7 +43,7 @@ class Studio(W.QWidget):
         self.setObjectName("main")
         self.setStyleSheet(theme.stylesheet())
         self.setWindowIcon(icon("wave", A, 32))
-        self.setWindowTitle("mmWaveLab 1.2   /   信号分析工作台")
+        self.setWindowTitle("mmWaveLab 2.0   /   信号分析工作台")
         self.resize(1490, 920)
         self.setMinimumSize(1100, 700)
         self.refs = [None, None]
@@ -61,6 +61,8 @@ class Studio(W.QWidget):
         self.pending = False
         self.playing = False
         self.mode = 0
+        self.deck = self.snapshot_cube = None
+        self.snapshot_outputs = {}
         self.last_edit = None
         root = layout(self, gap=0)
         self.header(root)
@@ -98,6 +100,9 @@ class Studio(W.QWidget):
             ("Ctrl+I", self.open_adc),
             ("Ctrl+R", self.align),
             ("Ctrl+G", self.assess),
+            ("Ctrl+Shift+G", self.study),
+            ("Ctrl+M", self.inspect_signals),
+            ("Ctrl+J", self.dashboard),
             ("Ctrl+T", self.lab),
             ("Ctrl+L", self.monitor),
             ("Space", self.toggle_play),
@@ -133,13 +138,50 @@ class Studio(W.QWidget):
         row.addWidget(self.lab_btn)
         row.addWidget(button("trend", "滑窗评估  Ctrl+G", " 评估", self.assess, "solid", A))
         row.addWidget(button("branch", "复制选中支路并对比  Ctrl+D", " 对比", self.compare_branch))
-        row.addWidget(button("list", "流程模板  Ctrl+P", " 模板", lambda: self.hub(0)))
-        row.addWidget(button("grid", "插件中心  Ctrl+Shift+P", " 插件", lambda: self.hub(1)))
+        tools = button("grid", "研究工具", " 研究  ", style="solid", color=A)
+        menu = W.QMenu(tools)
+        for name, fn in [
+            ("诊断与标注    Ctrl+M", self.inspect_signals),
+            ("跨被试评估    Ctrl+Shift+G", self.study),
+            ("自由看板与脚本    Ctrl+J", self.dashboard),
+            ("流程模板    Ctrl+P", lambda: self.hub(0)),
+            ("插件中心    Ctrl+Shift+P", lambda: self.hub(1)),
+        ]:
+            menu.addAction(name, fn)
+        tools.setMenu(menu)
+        row.addWidget(tools)
         self.export_btn = button("spectrum", "导出当前两路信号", " 导出", self.export_data)
         row.addWidget(self.export_btn)
         row.addSpacing(8)
         row.addWidget(button("folder", "打开流程配置  Ctrl+O", slot=self.load))
         row.addWidget(button("save", "保存流程与观测配置  Ctrl+S", " 保存", self.save, "solid", A))
+
+    def inspect_signals(self):
+        from .inspect_signal import Inspector
+
+        self.pause()
+        if self.job or self.pending or self.scopes.data is None or len(self.scopes.data[0]) < 5:
+            return self.warn("请等待至少五帧数据处理完成")
+        dlg = Inspector(self)
+        dlg.exec()
+        dlg.deleteLater()
+
+    def study(self):
+        from .study_ui import StudyDialog
+
+        self.pause()
+        dlg = StudyDialog(self)
+        dlg.exec()
+        dlg.deleteLater()
+
+    def dashboard(self):
+        from .dashboard import Dashboard
+
+        if self.deck is None:
+            self.deck = Dashboard(self)
+        self.deck.show()
+        self.deck.raise_()
+        self.deck.refresh_plots()
 
     def toggle_theme(self):
         theme.light = not theme.light
@@ -361,6 +403,10 @@ class Studio(W.QWidget):
         self.seek.setMaximum(src.count - 1)
         self.pos = min(self.pos, src.count - 1)
         self.scopes.data = None
+        self.snapshot_cube = None
+        self.snapshot_outputs = {}
+        if self.deck:
+            self.deck.refresh_plots()
         self.request()
 
     def change_backend(self, index):
@@ -369,6 +415,7 @@ class Studio(W.QWidget):
             src = self.source
             obj = Capture(src.paths, src.capture.profile, backend) if src.capture else src.path
             self.source = Recording(obj, backend)
+            self.source.events = src.events.copy()
         except Exception as exc:
             self.backend.blockSignals(True)
             self.backend.setCurrentIndex(int(self.source.op.backend == "cpp"))
@@ -429,6 +476,8 @@ class Studio(W.QWidget):
     def set_refs(self, refs, show):
         self.review_cache = None
         self.refs = refs
+        if self.deck:
+            self.deck.refresh_plots()
         self.show_refs = show and any(refs)
         self.refbtn.setChecked(self.show_refs)
         self.update_tip()
@@ -517,11 +566,16 @@ class Studio(W.QWidget):
                 self.pause()
                 self.scopes.data = None
                 self.scopes.update()
+                if self.deck:
+                    self.deck.refresh_plots()
                 self.status.setText("●  处理失败")
                 self.warn(str(exc))
                 return
             if result and self.job_rev == self.rev:
+                self.snapshot_outputs, self.snapshot_cube = result[:2]
                 self.scopes.feed(*result)
+                if self.deck and self.deck.isVisible():
+                    self.deck.refresh_plots()
                 self.delay.setText(f"相位处理链  {result[-1]:.2f} ms    ·    {len(self.pipe.nodes)} 节点")
                 self.status.setText("●  回放中" if self.playing else "●  已暂停")
         if (
@@ -572,6 +626,8 @@ class Studio(W.QWidget):
         self.request()
 
     def closeEvent(self, e):
+        if self.deck:
+            self.deck.close()
         self.timer.stop()
         self.rev += 1
         self.pool.shutdown()
@@ -646,6 +702,8 @@ class Studio(W.QWidget):
         self.pause()
         dialog = Hub(self, tab)
         dialog.exec()
+        if self.deck:
+            self.deck.refresh_plots()
         dialog.deleteLater()
 
     def compare_branch(self):
@@ -717,7 +775,18 @@ class Studio(W.QWidget):
         self.request()
 
     def add(self, kind, branch=False):
+        from .methods import IQ
+
+        if kind in ("pca", "ica", "weighted") and self.source.single:
+            return self.warn("融合需要多通道距离谱")
+        if kind in IQ and self.snapshot_cube is not None and self.snapshot_cube.dtype.kind != "c":
+            return self.warn("此算法需要 IQ 或复数距离谱输入")
+
         def change():
+            if kind in IQ:
+                self.selected = self.pipe.add(kind, 1, insert=False)
+                self.pins[1] = self.selected
+                return
             parent = self.selected
             self.selected = self.pipe.add(kind, parent, insert=not branch)
             for j, idx in enumerate(self.pins):
@@ -858,6 +927,17 @@ class Studio(W.QWidget):
             self.response = Response(n, self.source.hz)
             box.addWidget(self.response)
         notes = {
+            "circle": "用选中通道的 IQ 拟合圆心，再取校正相角。建议下游添加解缠，短弧拟合可能不稳定。",
+            "iqmean": "减去当前窗口的复数均值后取相角。建议下游添加相位解缠。",
+            "dacm": "以差分交乘近似相位增量。弱回波和大相位步进可能放大误差。",
+            "exact_dacm": "累积相邻复样本的相位差。真实帧间变化超出 π 时仍有歧义。",
+            "pca": "同一距离单元的各通道解缠后去均值，主分量按选定通道投影缩放。",
+            "ica": "白化后提取一个独立分量，并投影至当前通道。分量可能随窗口变化。",
+            "weighted": "同一距离单元各通道的解缠相位去均值后，按窗口平均幅度加权。",
+            "vmd": "三模态近似分解，按中心频率由低到高编号。切换分量检查目标频带。",
+            "eemd": "固定随机种子的四对正负噪声分解。计算开销较高，建议先暂停。",
+            "emd": "取第 N 个 IMF，分量不足时输出零。请同时检查窗口长度。",
+            "harmonics": "回归去除呼吸二次及以上倍频，频带重叠时可能同时削弱真实心跳。",
             "ema": "权重越大，输出越接近当前样本。首次计算使用首点初始化。",
             "savgol": "用居中窗口拟合二次多项式。边缘采用最近值填充，随新帧更新。",
             "notch": "抑制中心频率附近的成分。Q 越大，陷波越窄。请同时检查相邻有效信号。",

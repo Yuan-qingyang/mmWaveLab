@@ -4,6 +4,7 @@ from functools import lru_cache
 import numpy as np
 from scipy import signal, ndimage
 from .adc import PERIOD
+from . import methods
 
 FS = 1 / PERIOD
 # title, icon name, fields (label, default, minimum, maximum, increment)
@@ -162,6 +163,7 @@ registry = Registry()
 for key, (title, glyph, fields) in BUILTINS.items():
     if key != "phase":
         registry.algorithm(key, title, wrap(key), fields, glyph=glyph)
+methods.register(registry)
 registry.commit()
 
 
@@ -210,6 +212,8 @@ class Pipeline:
                 or (i == 1 and not n.enabled)
             ):
                 raise ValueError("节点定义无效")
+            if n.kind in methods.IQ and n.parent != 1:
+                raise ValueError("IQ 和通道融合节点必须直接连接输入")
             fields = OPS[n.kind][2]
             if set(n.params) != set(fields):
                 raise ValueError("参数不完整")
@@ -227,12 +231,15 @@ class Pipeline:
             raise ValueError("连接形成环路或包含孤立节点")
 
     def add(self, kind, parent, insert=False, title=None, **params):
+        if kind in methods.IQ:
+            parent, insert = 1, False
         i = max(self.nodes, default=0) + 1
         values = {k: v[1] for k, v in OPS[kind][2].items()}
         values.update(params)
         if insert:
             for c in self.children(parent):
-                self.nodes[c].parent = i
+                if self.nodes[c].kind not in methods.IQ:
+                    self.nodes[c].parent = i
         self.nodes[i] = Node(i, kind, parent, values, title or OPS[kind][0])
         return i
 
@@ -305,6 +312,8 @@ class Pipeline:
             keys[i] = key
             if cache is not None and i in cache and cache[i][0] == key:
                 out[i] = cache[i][1]
+            elif n.kind in methods.IQ and n.enabled:
+                out[i] = methods.iq_phase(n.kind, cube, self.nodes[1].params)
             elif n.kind == "phase":
                 z = cube if cube.ndim == 1 else cube[:, n.params["channel"], n.params["bin"]]
                 out[i] = np.angle(z).astype(float) if np.iscomplexobj(z) else z.astype(float)

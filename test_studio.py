@@ -45,6 +45,41 @@ class DesktopTests(unittest.TestCase):
         QTest.mouseRelease(widget, Qt.LeftButton, pos=end.toPoint())
         self.wait()
 
+    def test_annotations_dashboard_and_console(self):
+        from mmwavelab.dashboard import Dashboard, Console
+        from mmwavelab.inspect_signal import Inspector
+        from unittest.mock import patch
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+
+        w = self.w
+        d = Inspector(w)
+        d.add()
+        self.assertEqual(len(w.source.events), 1)
+        w.grab()
+        d.close()
+        w.add("circle")
+        self.wait()
+        self.assertEqual(w.pipe.nodes[w.pins[1]].kind, "circle")
+        deck = w.deck = Dashboard(w)
+        deck.setAttribute(Qt.WA_DontShowOnScreen)
+        deck.show()
+        self.wait()
+        self.assertEqual(len(deck.panels[0][4][0].getData()[1]), 200)
+        with TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "deck.json")
+            with patch.object(W.QFileDialog, "getSaveFileName", return_value=(path, "")):
+                deck.layout_file(True)
+            deck.add_chart()
+            with patch.object(W.QFileDialog, "getOpenFileName", return_value=(path, "")):
+                deck.layout_file(False)
+            self.assertEqual(len(deck.panels), 2)
+        console = Console(w)
+        console.execute()
+        self.assertIn("20", console.log.toPlainText())
+        self.assertFalse(np.shares_memory(console.env["b"], w.snapshot_outputs[w.pins[1]]))
+        console.close()
+
     def test_lab_apply_and_restore(self):
         from tempfile import TemporaryDirectory
         from unittest.mock import patch

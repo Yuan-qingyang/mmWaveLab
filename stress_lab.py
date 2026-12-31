@@ -28,7 +28,7 @@ def main(seconds=120):
                 mode = count % 5
                 d.switch(mode)
                 if mode == 3:
-                    d.widgets["method"].setCurrentIndex(count % 2)
+                    d.widgets["method"].setCurrentIndex(count % 4)
                 d.start()
                 if count % 7 == 0:
                     d.start()
