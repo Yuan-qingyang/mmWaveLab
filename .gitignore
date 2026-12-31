@@ -11,6 +11,7 @@
 !native/adc.cpp
 !docs/*.md
 !docs/demo.png
+!docs/reference.png
 !examples/phase_difference.json
 !examples/gain.py
 !.github/workflows/test.yml

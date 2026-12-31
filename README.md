@@ -2,9 +2,15 @@
 
 一个用 Python、Qt 和可选 C++ 后端构建的毫米波雷达信号分析工作台。拖动算法节点，观察中间信号，把两条处理流程放在同一条时间轴上比较。
 
-**v0.3.0 · 桌面预览版**　[架构设计](docs/architecture.md) · [插件开发](docs/plugins.md) · [示例插件](examples/gain.py) · [MIT](LICENSE)
+**v0.4.0 · 桌面预览版**　[架构设计](docs/architecture.md) · [插件开发](docs/plugins.md) · [示例插件](examples/gain.py) · [MIT](LICENSE)
 
-![使用合成信号运行的工作台](docs/demo.png)
+![雷达与两路合成参考信号同步回放](docs/reference.png)
+
+## v0.4 参考信号
+
+运行 `python studio.py --demo`，按 **Ctrl+R → 模拟参考 → 应用到工作台**。按空格播放或暂停，把光标移到第 7.5 至 8.2 秒的空白处，观察 PPG 缺失时其他三条曲线的读数。再次按 **Ctrl+R → 隐藏参考** 回到[频谱与距离图](docs/demo.png)。
+
+支持配对 BioHarness 胸带文件，或从表格和数组选择 ECG、PPG、呼吸、逐搏间期和速率等通道。每路可独立调节偏移和时钟漂移。参考仅在本次会话使用，切换雷达记录时清空。[格式、时钟和缺失值规则](docs/reference.md)
 
 ## v0.3 数据接入
 
@@ -12,7 +18,7 @@
 
 [导入指南与合成样例](docs/import.md) · [1.0 验收路线图](docs/roadmap.md)
 
-旧环境升级请重新运行 `python -m pip install -r requirements.txt` 安装 h5py。当前仅验证了合成数据，不代表 TI 板卡已通过实测。
+旧环境升级请重新运行 `python -m pip install -r requirements.txt` 安装 h5py 和 pandas。当前仅验证了合成数据，不代表 TI 板卡已通过实测。
 
 ## 快速对比与复用
 

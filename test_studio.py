@@ -45,6 +45,41 @@ class DesktopTests(unittest.TestCase):
         QTest.mouseRelease(widget, Qt.LeftButton, pos=end.toPoint())
         self.wait()
 
+    def test_reference_preview(self):
+        from mmwavelab.reference_ui import Alignment
+        from pathlib import Path
+
+        w = self.w
+        before = json.dumps(w.snapshot())
+        d = Alignment(w)
+        d.demo()
+        d.rows[1][2].setValue(0.123)
+        d.apply()
+        self.wait()
+        self.assertTrue(w.show_refs)
+        self.assertEqual(len(w.scopes.plots), 4)
+        w.refs[1].paths = (Path("sample.csv"),)
+        self.assertTrue(w.protected(Path("sample.csv")))
+        self.assertEqual(json.dumps(w.snapshot()), before)
+        for mode in (1, 2, 0):
+            w.set_mode(mode)
+            self.wait()
+            self.assertTrue(all(r.height() > 0 for r in w.scopes.plots))
+        d = Alignment(w)
+        d.zero(1)
+        d.replace(0, None)
+        self.wait()
+        self.assertEqual(len(w.scopes.plots), 3)
+        d.reject()
+        self.assertEqual(w.refs[1].offset, 0.123)
+        self.assertIsNotNone(w.refs[0])
+        Alignment(w).hide_tracks()
+        self.assertFalse(w.show_refs)
+        self.assertTrue(w.protected(Path("sample.csv")))
+        w.install_source(w.source)
+        self.wait()
+        self.assertFalse(any(w.refs))
+
     def test_list_drag_and_undo(self):
         w = self.w
         self.assertEqual(w.pos, 199)

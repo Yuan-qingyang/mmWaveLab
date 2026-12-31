@@ -18,6 +18,7 @@ from .theme import (
     A,
     B,
     BLUE,
+    VIOLET,
     draw_icon,
     font,
     text,
@@ -138,6 +139,13 @@ class Scopes(W.QWidget):
         self.update()
 
     def grid(self, p, r, ys, xs):
+        if r.height() < 35 or (
+            self.host.show_refs and self.focused is None and self.boxes[0].height() < 90
+        ):
+            ys = ["", ""]
+            xs = ["", ""]
+        elif r.height() < 50:
+            ys = [ys[0], ys[-1]]
         for idx, s in enumerate(ys):
             y = r.top() + r.height() * idx / (len(ys) - 1)
             p.setPen(Pen(Color("#243143"), 1))
@@ -148,6 +156,66 @@ class Scopes(W.QWidget):
             p.setPen(Pen(Color("#202c3c"), 1))
             p.drawLine(P(x, r.top()), P(x, r.bottom()))
             text(p, R(x - 26, r.bottom() + 4, 52, 18), s, DIM, 11, align=Qt.AlignCenter, mono=True)
+
+    def draw_ref(self, p, box, r, j, tr):
+        c = [BLUE, VIOLET][j]
+        t, x, valid = tr.window(self.start, self.stop)
+        x0, y0, w, _ = box.getRect()
+        text(p, R(x0 + 16, y0 + 5, w - 173, 28), f"R{j+1}   {tr.title}   ·   {tr.unit}", c, 13, True)
+        text(
+            p,
+            R(x0 + w - 177, y0 + 5, 132, 28),
+            f"{valid.sum():,}/{len(t):,} 有效点",
+            DIM,
+            11,
+            align=Qt.AlignRight,
+        )
+        if not valid.any():
+            text(p, r, "窗口内无有效参考数据", DIM, align=Qt.AlignCenter)
+            return
+        lo, hi = float(x[valid].min()), float(x[valid].max())
+        pad = max(0.00001, (hi - lo) * 0.12, abs(hi) * 0.001)
+        lo, hi = lo - pad, hi + pad
+        self.grid(
+            p,
+            r,
+            [
+                "0" if abs(v) < (hi - lo) * 0.002 else f"{v:.3g}"
+                for v in np.linspace(hi, lo, 3 if r.height() > 55 else 2)
+            ],
+            [f"{v:.1f}s" for v in np.linspace(self.start, self.stop, 7 if w > 550 else 5)],
+        )
+        p.save()
+        p.setClipRect(r.adjusted(-3, -3, 3, 3))
+        p.setPen(Pen(Color(c), 1.55))
+        p.setBrush(Color(c))
+        for ts, ys in tr.segments(self.start, self.stop):
+            xs = r.left() + (ts - self.start) * r.width() / max(1e-10, self.stop - self.start)
+            ys = r.bottom() - (ys - lo) * r.height() / (hi - lo)
+            if tr.kind == "ibi" or len(xs) == 1:
+                for u, v in zip(xs, ys):
+                    p.drawEllipse(P(u, v), 2.7, 2.7)
+            else:
+                if len(xs) > 4 * r.width():
+                    block = max(2, int(len(xs) / r.width()))
+                    count = len(xs) // block
+                    buckets = ys[: block * count].reshape(count, block)
+                    starts = np.arange(count) * block
+                    idx = np.unique(
+                        np.r_[
+                            0,
+                            starts + buckets.argmin(axis=1),
+                            starts + buckets.argmax(axis=1),
+                            np.arange(block * count, len(xs)),
+                            len(xs) - 1,
+                        ]
+                    )
+                    xs, ys = xs[idx], ys[idx]
+                p.drawPolyline(G.QPolygonF([P(a, b) for a, b in zip(xs, ys)]))
+                if len(xs) < 40:
+                    for u, v in zip(xs, ys):
+                        p.drawEllipse(P(u, v), 2, 2)
+        p.restore()
 
     def paintEvent(self, e):
         p = Painter(self)
@@ -164,6 +232,11 @@ class Scopes(W.QWidget):
         ]
         if h < 402 and self.focused is None:
             self.boxes = [R(1, 1, w, (h - 10) / 2), R(1, 6 + h / 2, w, (h - 10) / 2)]
+        refs = [(j, tr) for j, tr in enumerate(self.host.refs) if tr] if self.host.show_refs else []
+        if refs:
+            n = 2 + len(refs)
+            height = (h - 8 * (n - 1)) / n
+            self.boxes = [R(1, 1 + i * (height + 8), w, height) for i in range(n)]
         self.plots = []
         for i, box in enumerate(self.boxes):
             if self.focused is not None:
@@ -178,10 +251,15 @@ class Scopes(W.QWidget):
             r = box.adjusted(55, 49, -26, -29)
             if h1 < 140:
                 r = box.adjusted(50, 34, -25, -22)
+            if refs and h1 < 90:
+                r = box.adjusted(50, 33, -25, -5)
             self.plots.append(r)
             draw_icon(p, "expand", FAINT, x + w1 - 31, y + 13, 15)
             if self.data is None:
                 text(p, box, "正在准备信号…", DIM, align=Qt.AlignCenter)
+                continue
+            if refs and i >= 2:
+                self.draw_ref(p, box, r, *refs[i - 2])
                 continue
             if i < 2:
                 c = [A, B][i]
@@ -310,7 +388,7 @@ class Scopes(W.QWidget):
         if self.hover and self.data is not None:
             hovered, f, hover_bin = self.hover
             for i, r in enumerate(self.plots):
-                if r.isEmpty() or (hovered == 2) != (i == 2):
+                if r.isEmpty() or (not refs and (hovered == 2) != (i == 2)):
                     continue
                 x = r.left() + f * r.width()
                 p.setPen(Pen(Color("#aec2de"), 1, Qt.DashLine))
@@ -319,6 +397,11 @@ class Scopes(W.QWidget):
                 t = self.start + j / self.fs
                 if i < 2:
                     s = f"{t:.2f}s   {self.data[i][j]:+.3f} rad"
+                elif refs:
+                    tr = refs[i - 2][1]
+                    t = self.start + f * (self.stop - self.start)
+                    value = tr.nearest(t)
+                    s = f"{t:.3f}s   " + ("—" if value is None else f"{value:.4g} {tr.unit}")
                 elif i == 2:
                     k = round(f * self.spec_bins)
                     s = f"{self.freq[k]:.3f} Hz   {self.freq[k]*60:.1f} /min"
@@ -338,7 +421,7 @@ class Scopes(W.QWidget):
         p.end()
 
     def wheelEvent(self, e):
-        if len(self.plots) > 2 and self.plots[2].contains(e.position()):
+        if not self.host.show_refs and len(self.plots) > 2 and self.plots[2].contains(e.position()):
             self.spec_bins = (
                 max(64, self.spec_bins // 2) if e.angleDelta().y() > 0 else min(1024, self.spec_bins * 2)
             )
@@ -376,7 +459,7 @@ class Scopes(W.QWidget):
                 self.hover = None
                 self.update()
                 return
-            if i == 3 and not self.single and r.contains(pos):
+            if not self.host.show_refs and i == 3 and not self.single and r.contains(pos):
                 self.host.change_bin(min(19, max(0, int((r.bottom() - pos.y()) * 20 / r.height()))))
             elif i < 2 and b.contains(pos):
                 self.host.select(self.host.pins[i])

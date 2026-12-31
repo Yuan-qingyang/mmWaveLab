@@ -30,6 +30,7 @@ from .theme import (
 )
 from .pipeline import Pipeline, OPS, FILTERS, FS
 from .hub import Hub
+from .reference_ui import Alignment
 from .imports import Capture
 from .import_dialog import ImportDialog
 from .charts import Scopes, Response
@@ -100,9 +101,11 @@ class Studio(W.QWidget):
         self.setObjectName("main")
         self.setStyleSheet(STYLE)
         self.setWindowIcon(icon("wave", A, 32))
-        self.setWindowTitle("mmWaveLab 0.3   /   信号分析工作台")
+        self.setWindowTitle("mmWaveLab 0.4   /   信号分析工作台")
         self.resize(1490, 920)
         self.setMinimumSize(1100, 700)
+        self.refs = [None, None]
+        self.show_refs = False
         self.source = Recording(path)
         self.pipe = Pipeline()
         self.selected = 6
@@ -151,6 +154,7 @@ class Studio(W.QWidget):
             ("Ctrl+Shift+P", lambda: self.hub(1)),
             ("Ctrl+E", self.export_data),
             ("Ctrl+I", self.open_adc),
+            ("Ctrl+R", self.align),
             ("Space", self.toggle_play),
             ("Esc", self.escape),
         ]:
@@ -238,6 +242,9 @@ class Studio(W.QWidget):
             h.addWidget(sel, 1)
             h.addSpacing(4)
         h.addStretch()
+        self.refbtn = button("pulse", "参考信号与时间同步  Ctrl+R", " 参考", self.align, "solid", BLUE)
+        self.refbtn.setCheckable(True)
+        h.addWidget(self.refbtn)
         self.window = Combo(["5 s", "10 s", "20 s", "30 s"], 1)
         self.window.setFixedWidth(77)
         self.window.setToolTip("观测窗口长度，滚动时最多使用最近 30 秒计算")
@@ -395,7 +402,7 @@ class Studio(W.QWidget):
                     path = path.with_suffix(fmt.rsplit("*", 1)[-1][:-1])
                     if path.exists():
                         raise ValueError("同名文件已存在，请选择其他名称")
-                if any(path.resolve() == f.resolve() for f in self.source.paths):
+                if self.protected(path):
                     raise ValueError("不能覆盖输入文件")
                 EXPORTERS[path.suffix.lower()][1](path, t, a, b)
                 self.tip.setText("已导出观测窗口")
@@ -429,9 +436,25 @@ class Studio(W.QWidget):
         except Exception as err:
             W.QMessageBox.warning(self, "无法打开数据", str(err))
 
+    def set_refs(self, refs, show):
+        self.refs = refs
+        self.show_refs = show and any(refs)
+        self.refbtn.setChecked(self.show_refs)
+        self.update_tip()
+        self.scopes.hover = None
+        self.scopes.focused = None
+        self.scopes.update()
+
+    def align(self):
+        self.pause()
+        dialog = Alignment(self)
+        dialog.exec()
+        dialog.deleteLater()
+
     def install_source(self, source):
         self.pipe.check_rate(source.hz)
         self.pause()
+        self.set_refs([None, None], False)
         self.source = source
         self.pos = min(round(source.hz * 10) - 1, source.count - 1)
         self.backend.setEnabled(not source.capture or source.title == "ADC")
@@ -455,8 +478,16 @@ class Studio(W.QWidget):
             self.split.setSizes([270, 435])
             C.QTimer.singleShot(0, self.canvas.fit)
         self.scopes.update()
+        self.update_tip()
+
+    def update_tip(self):
+        j = self.mode
         self.tip.setText(
-            ["单击距离图选 Bin   ·   悬停联动读数", "右键添加分支   ·   拖动分隔条调整画布", "单击图表右上角放大   ·   Esc 返回"][j]
+            [
+                "参考轨道   ·   Ctrl+R 调节或隐藏" if self.show_refs else "单击距离图选 Bin   ·   悬停联动读数",
+                "右键添加分支   ·   拖动分隔条调整画布",
+                "单击图表右上角放大   ·   Esc 返回",
+            ][j]
         )
 
     def escape(self):
@@ -650,10 +681,20 @@ class Studio(W.QWidget):
         self.edit(change)
         C.QTimer.singleShot(0, self.reveal_selected)
 
+    def protected(self, path):
+        inputs = list(self.source.paths) + [f for tr in self.refs if tr for f in tr.paths]
+        return any(
+            path.resolve() == f.resolve() or (path.exists() and f.exists() and path.samefile(f))
+            for f in inputs
+        )
+
     def save(self):
         path, _ = W.QFileDialog.getSaveFileName(self, "保存算法、布局和观测点", "pipeline.json", "JSON (*.json)")
         if path:
             try:
+                if self.protected(Path(path)):
+                    self.warn("不能覆盖输入文件")
+                    return
                 Path(path).write_text(
                     json.dumps(self.snapshot(), ensure_ascii=False, indent=2), encoding="utf8"
                 )
