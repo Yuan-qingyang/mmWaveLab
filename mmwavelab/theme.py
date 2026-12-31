@@ -130,7 +130,7 @@ QSlider::sub-page:horizontal {background:#39cbb6;border-radius:2px}
 QSlider::handle:horizontal {background:#bcfff4; width:12px; margin:-4px 0; border-radius:6px}
 QSplitter::handle {background:transparent}
 QDialog {background:#111925}
-QTableWidget {background:#111925;alternate-background-color:#162130; gridline-color:#263244; selection-background-color:#183b40; selection-color:#e8eff8; border:1px solid #263244}
+QTableView {background:#111925;alternate-background-color:#162130; gridline-color:#263244; selection-background-color:#183b40; selection-color:#e8eff8; border:1px solid #263244}
 QHeaderView::section {background:#1a2636;color:#9bacc1;padding:6px;border:none}
 QComboBox QAbstractItemView,QMenu {selection-color:#e8eff8}
 """

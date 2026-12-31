@@ -10,6 +10,7 @@
 !examples/autocorrelation.py
 !mmwavelab/phase_difference.json
 !stress_stream.py
+!stress_review.py
 !start_windows.cmd
 /build/
 /dist/

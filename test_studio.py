@@ -83,6 +83,37 @@ class DesktopTests(unittest.TestCase):
                 settings.setValue.assert_called_with("theme", "light" if active else "dark")
                 self.assertEqual(w.snapshot(), before)
 
+    def test_review_seek_and_invalidate(self):
+        from mmwavelab.evaluation_ui import Evaluation
+        from mmwavelab.evaluation import Target, Row
+
+        w = self.w
+        d = Evaluation(w)
+        d.targets = [Target("hr", synthetic=True)] * 2
+        d.display(
+            [
+                Row(k, 6, "hr", i / 20, 20 + i / 20, 70 + i / 100, 70, None, 1)
+                for i in range(900)
+                for k in "AB"
+            ]
+        )
+        self.assertEqual(d.model.rowCount(), 1800)
+        d.channel.setCurrentIndex(2)
+        d.rank.setCurrentIndex(1)
+        d.condition.setCurrentIndex(1)
+        d.threshold.setValue(7)
+        self.assertEqual(d.model.rowCount(), 200)
+        d.jump(0, 0)
+        self.wait()
+        self.assertEqual(w.pos, 1298)
+        again = Evaluation(w)
+        self.assertEqual(again.model.rowCount(), 200)
+        self.assertEqual(again.model.rows[0].pin, "B")
+        self.assertEqual(again.model.rows[0].start_s, 899 / 20)
+        w.install_source(w.source)
+        self.wait()
+        self.assertFalse(Evaluation(w).rows)
+
     def test_assessment_and_seek(self):
         from mmwavelab.evaluation_ui import Evaluation
 

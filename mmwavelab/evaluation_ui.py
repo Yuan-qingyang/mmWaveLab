@@ -9,8 +9,8 @@ from .pipeline import Pipeline
 from .evaluation import Target, evaluate, summary, export
 
 
-def fmt(v):
-    return "—" if v is None else f"{v:.3f}" if abs(v) >= 0.0005 else "0.000"
+from .review import Results, Timeline, fmt
+from .diagnostics import paired, detail, select_rows
 
 
 class Evaluation(W.QDialog):
@@ -18,13 +18,13 @@ class Evaluation(W.QDialog):
         super().__init__(host)
         self.host = host
         self.setWindowTitle("滑窗评估  /  mmWaveLab")
-        self.resize(930, 630)
+        self.resize(998, 762)
         self.job = None
         self.cancel = Event()
         self.timer = C.QTimer(self)
         self.timer.timeout.connect(self.poll)
         self.rows = []
-        box = layout(self, margin=20, gap=13)
+        box = layout(self, margin=16, gap=9)
         head = layout(horizontal=True)
         box.addLayout(head)
         head.addWidget(label("滑窗评估", 20, INK, True))
@@ -55,6 +55,7 @@ class Evaluation(W.QDialog):
         self.methods = []
         self.ids = ["spectrum", *ESTIMATORS]
         self.metrics = []
+        self.details = []
         for j, color in enumerate((A, B)):
             frame = panel()
             cards.addWidget(frame, 1)
@@ -86,13 +87,47 @@ class Evaluation(W.QDialog):
                 cell.addWidget(v)
                 values.append(v)
             self.metrics.append(values)
+            info = label("", 12, DIM)
+            self.details.append(info)
+            col.addWidget(info)
         self.controls = [self.window, self.step, *self.selectors, *self.methods]
         for ctrl in self.controls:
             ctrl.currentIndexChanged.connect(self.clear)
         self.note = label("按窗口计算频谱主峰。参考仅接受速率列，波形请先在工作台对齐。", 12, DIM)
         box.addWidget(self.note)
-        self.table = W.QTableWidget(0, 8)
-        self.table.setHorizontalHeaderLabels(["窗口 / s", "节点", "目标", "估计", "参考", "误差", "谐波候选", "耗时 / ms"])
+        self.timeline = Timeline(self, self.seek_row)
+        box.addWidget(self.timeline)
+        self.tools = W.QWidget()
+        tools = layout(self.tools, horizontal=True, gap=6)
+        box.addWidget(self.tools)
+        self.channel = Combo(["全部观测", "仅 A", "仅 B"])
+        self.condition = Combo(["所有窗口", "绝对误差 ≥", "缺估计", "缺参考", "谐波候选", "可评分"])
+        self.rank = Combo(["按时间", "绝对误差降序", "耗时降序"])
+        self.threshold = W.QDoubleSpinBox()
+        self.threshold.setRange(0, 10000)
+        self.threshold.setDecimals(3)
+        self.threshold.setValue(3.0)
+        self.threshold.setSingleStep(0.5)
+        self.threshold.setKeyboardTracking(False)
+        for ctrl, width in [
+            (self.channel, 111),
+            (self.condition, 134),
+            (self.threshold, 105),
+            (self.rank, 142),
+        ]:
+            ctrl.setFixedWidth(width)
+            tools.addWidget(ctrl)
+        tools.addStretch()
+        self.count = label("", 12, DIM)
+        tools.addWidget(self.count)
+        self.subset = button("save", "按当前筛选和排序导出", " 导出筛选", lambda: self.write(True), "solid", A)
+        tools.addWidget(self.subset)
+        for combo in (self.channel, self.condition, self.rank):
+            combo.currentIndexChanged.connect(self.filter_rows)
+        self.threshold.valueChanged.connect(self.filter_rows)
+        self.table = W.QTableView()
+        self.model = Results(self.table)
+        self.table.setModel(self.model)
         self.table.horizontalHeader().setSectionResizeMode(W.QHeaderView.Stretch)
         self.table.horizontalHeader().setSectionResizeMode(0, W.QHeaderView.Fixed)
         self.table.setColumnWidth(0, 170)
@@ -100,11 +135,12 @@ class Evaluation(W.QDialog):
         self.table.setAlternatingRowColors(True)
         self.table.setEditTriggers(W.QAbstractItemView.NoEditTriggers)
         self.table.setSelectionBehavior(W.QAbstractItemView.SelectRows)
-        self.table.cellDoubleClicked.connect(self.jump)
+        self.table.doubleClicked.connect(lambda idx: self.jump(idx.row(), idx.column()))
         box.addWidget(self.table, 1)
         foot = layout(horizontal=True)
         box.addLayout(foot)
-        foot.addWidget(label("单位 · 次/min     双击定位窗末     CSV 含参考值，请妥善保管", 12, DIM))
+        self.feedback = label("单位 · 次/min    双击定位    导出包含参考值", 12, DIM)
+        foot.addWidget(self.feedback)
         foot.addStretch()
         self.save = button("save", "保存全部窗口", " 导出 CSV", self.write, "solid", A)
         self.report_btn = button("list", "导出含参考速率的 Markdown 报告", " 报告", self.write_report, "solid", A)
@@ -112,10 +148,30 @@ class Evaluation(W.QDialog):
         foot.addWidget(self.save)
         foot.addWidget(button("", "关闭", "关闭", self.reject))
         self.clear()
+        self.key = (host.pipe.export(), tuple(host.pins), tuple(ESTIMATORS.items()))
+        cached = getattr(host, "review_cache", None)
+        if cached and cached[0] == self.key:
+            _, indices, filters, rows, targets, focus = cached
+            for ctrl, value in zip(self.controls, indices):
+                ctrl.setCurrentIndex(value)
+            self.targets = targets
+            for ctrl, value in zip((self.channel, self.condition, self.rank), filters):
+                ctrl.setCurrentIndex(value)
+            self.threshold.setValue(filters[-1])
+            self.display(rows)
+            position = next((i for i, r in enumerate(self.model.rows) if r is focus), None)
+            if position is not None:
+                self.table.selectRow(position)
+                self.table.scrollTo(self.model.index(position, 0), W.QAbstractItemView.PositionAtCenter)
 
     def clear(self):
         self.rows = []
-        self.table.setRowCount(0)
+        self.feedback.setText("单位 · 次/min    双击定位    导出包含参考值")
+        self.model.show_rows([])
+        self.tools.hide()
+        self.timeline.set_rows([])
+        for info in self.details:
+            info.clear()
         self.save.setEnabled(False)
         self.report_btn.setEnabled(False)
         for group in self.metrics:
@@ -128,6 +184,7 @@ class Evaluation(W.QDialog):
             self.cancel.set()
             return
         self.clear()
+        self.host.review_cache = None
         self.cancel.clear()
         self.targets = [
             replace(self.options[s.currentIndex()], method=self.ids[m.currentIndex()])
@@ -168,43 +225,68 @@ class Evaluation(W.QDialog):
             if self.cancel.is_set():
                 self.note.setText("已停止评估")
                 return
-            self.rows = rows
-            for j, labels in enumerate(self.metrics):
-                part = rows[j::2]
-                n, mae, rmse = summary(part)
-                for widget, value in zip(
-                    labels, [fmt(mae), fmt(rmse), f"{n/len(part):.0%}", f"{n}/{len(part)}"]
-                ):
-                    widget.setText(value)
-            self.table.setRowCount(min(1000, len(rows)))
-            for i, r in enumerate(rows[:1000]):
-                for j, value in enumerate(
-                    [
-                        f"{r.start_s:.2f} – {r.end_s:.2f}",
-                        r.pin,
-                        "呼吸率" if r.kind == "br" else "心率",
-                        fmt(r.estimate),
-                        fmt(r.reference),
-                        fmt(r.error),
-                        f"{r.harmonic} × 呼吸" if r.harmonic else "—",
-                        fmt(r.elapsed_ms),
-                    ]
-                ):
-                    item = W.QTableWidgetItem(value)
-                    item.setTextAlignment(Qt.AlignCenter)
-                    self.table.setItem(i, j, item)
-            self.note.setText(
-                f"共 {len(rows)//2} 窗    ·    耗时为每窗两路合计    ·    谐波仅作提示，未扣除"
-                + ("    ·    表格仅显示前 500 窗" if len(rows) > 1000 else "")
-            )
-            self.save.setEnabled(True)
-            self.report_btn.setEnabled(True)
+            self.display(rows)
         except Exception as exc:
             self.note.setText(str(exc)[:95])
 
+    def display(self, rows):
+        self.rows = rows
+        for j, labels in enumerate(self.metrics):
+            part = rows[j::2]
+            n, mae, rmse = summary(part)
+            for widget, value in zip(
+                labels, [fmt(mae), fmt(rmse), f"{n/len(part):.0%}", f"{n}/{len(part)}"]
+            ):
+                widget.setText(value)
+            d = detail(part)
+            self.details[j].setText(
+                f"偏差 {fmt(d.bias)}    ·    绝对误差 P95 {fmt(d.p95)}    ·    缺估计 {d.no_estimate} 窗"
+            )
+        comparison = paired(rows, self.targets)
+        self.note.setText(
+            comparison.describe() if comparison else "全程统计    ·    选择相同目标与参考且有共同有效窗时显示 A/B 配对结果"
+        )
+        self.tools.show()
+        self.timeline.set_rows(rows, self.targets)
+        self.filter_rows()
+        self.save.setEnabled(True)
+        self.report_btn.setEnabled(True)
+
+    def filter_rows(self):
+        self.threshold.setEnabled(self.condition.currentIndex() == 1)
+        if not self.rows:
+            return
+        view = select_rows(
+            self.rows,
+            self.channel.currentIndex(),
+            self.condition.currentIndex(),
+            self.threshold.value(),
+            self.rank.currentIndex(),
+        )
+        self.model.show_rows(view)
+        self.count.setText(f"{len(view):,} / {len(self.rows):,} 行")
+        self.subset.setEnabled(bool(view))
+
     def jump(self, i, column):
+        self.seek_row(self.model.rows[i])
+
+    def seek_row(self, row):
+        self.host.review_cache = (
+            self.key,
+            [ctrl.currentIndex() for ctrl in self.controls],
+            [
+                self.channel.currentIndex(),
+                self.condition.currentIndex(),
+                self.rank.currentIndex(),
+                self.threshold.value(),
+            ],
+            self.rows,
+            self.targets,
+            row,
+        )
         self.host.window.setCurrentIndex(self.window.currentIndex() + 1)
-        self.host.scrub(round(self.rows[i].end_s * self.host.source.hz) - 1)
+        self.host.scrub(round(row.end_s * self.host.source.hz) - 1)
+        self.host.tip.setText("Ctrl+G 返回评估列表")
         self.accept()
 
     def write_report(self):
@@ -213,22 +295,30 @@ class Evaluation(W.QDialog):
             return
         try:
             report(path, self.rows, self.targets, self.host.source.hz, int(self.step.currentText()))
-            self.note.setText("报告已导出")
+            self.feedback.setText("报告已导出")
         except FileExistsError:
-            self.note.setText("文件已存在，请使用新文件名")
+            self.feedback.setText("文件已存在，请使用新文件名")
         except OSError as exc:
-            self.note.setText(str(exc)[:95])
+            self.feedback.setText(str(exc)[:45])
 
-    def write(self):
-        path, _ = W.QFileDialog.getSaveFileName(self, "导出含参考速率的评估结果", "evaluation.csv", "CSV (*.csv)")
+    def write(self, subset=False):
+        path, _ = W.QFileDialog.getSaveFileName(
+            self, "导出含参考速率的评估结果", "review.csv" if subset else "evaluation.csv", "CSV (*.csv)"
+        )
         if path:
             try:
-                export(path, self.rows, self.targets, self.host.source.hz, int(self.step.currentText()))
-                self.note.setText("已导出全部窗口")
+                export(
+                    path,
+                    self.model.rows if subset else self.rows,
+                    self.targets,
+                    self.host.source.hz,
+                    int(self.step.currentText()),
+                )
+                self.feedback.setText("已导出筛选结果" if subset else "已导出全部窗口")
             except FileExistsError:
-                self.note.setText("文件已存在，请选择新文件名")
+                self.feedback.setText("文件已存在，请选择新文件名")
             except OSError as exc:
-                self.note.setText(str(exc)[:95])
+                self.feedback.setText(str(exc)[:45])
 
     def reject(self):
         if self.job:

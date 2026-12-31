@@ -1,6 +1,7 @@
 """Local Markdown reports, no filenames or user-provided titles."""
 from . import __version__
 from .evaluation import summary
+from .diagnostics import paired, detail
 
 
 def fmt(v):
@@ -23,6 +24,21 @@ def report(path, rows, targets, fs, step):
         lines.append(
             f"| {r.pin} | {r.node} | {t.kind} | {t.method} | {t.slot} | {n}/{len(part)} | {n/len(part):.1%} | {fmt(mae)} | {fmt(rmse)} |"
         )
+    lines += [
+        "",
+        "## 误差诊断",
+        "",
+        "| 观测 | 平均偏差 | 绝对误差 P95 | 最大绝对误差 | 最差窗起点 / s | 缺估计 | 无参考值 |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for j in range(2):
+        d = detail(rows[j::2])
+        lines.append(
+            f"| {'AB'[j]} | {fmt(d.bias)} | {fmt(d.p95)} | {fmt(d.worst)} | {fmt(d.worst_start)} | {d.no_estimate} | {d.no_reference} |"
+        )
+    match = paired(rows, targets)
+    if match:
+        lines += ["", match.describe(), "", "仅比较相同目标、同一参考和共同有效的窗口。重叠窗并非独立样本。"]
     lines += [
         "",
         "误差为估计减参考，缺失不计分。谐波为候选倍数。耗时为同一窗口两路合计。仅供研究。",

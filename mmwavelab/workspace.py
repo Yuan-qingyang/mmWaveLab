@@ -43,7 +43,7 @@ class Studio(W.QWidget):
         self.setObjectName("main")
         self.setStyleSheet(theme.stylesheet())
         self.setWindowIcon(icon("wave", A, 32))
-        self.setWindowTitle("mmWaveLab 1.0   /   信号分析工作台")
+        self.setWindowTitle("mmWaveLab 1.1   /   信号分析工作台")
         self.resize(1490, 920)
         self.setMinimumSize(1100, 700)
         self.refs = [None, None]
@@ -341,6 +341,7 @@ class Studio(W.QWidget):
         super().resizeEvent(e)
 
     def set_source(self):
+        self.review_cache = None
         src = self.source
         self.filename.setText(src.title + " / " + src.path.name[:20] if src.path else "模拟信号")
         self.filename.setToolTip(str(src.path) if src.path else "未加载 ADC，使用模拟信号")
@@ -414,6 +415,7 @@ class Studio(W.QWidget):
             W.QMessageBox.warning(self, "无法打开数据", str(err))
 
     def set_refs(self, refs, show):
+        self.review_cache = None
         self.refs = refs
         self.show_refs = show and any(refs)
         self.refbtn.setChecked(self.show_refs)

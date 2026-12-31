@@ -2,21 +2,28 @@
 
 一个用 Python、Qt 和可选 C++ 后端构建的毫米波雷达信号分析工作台。拖动算法节点，观察中间信号，把两条处理流程放在同一条时间轴上比较。
 
-**v1.0.0 · 桌面分析版**　[架构设计](docs/architecture.md) · [插件开发](docs/plugins.md) · [示例插件](examples/gain.py) · [MIT](LICENSE)
+**v1.1.0 · 桌面分析版**　[架构设计](docs/architecture.md) · [插件开发](docs/plugins.md) · [示例插件](examples/gain.py) · [MIT](LICENSE)
 
 ![浅色工作台与合成雷达信号](docs/demo.png)
 
 ## 启动与在线监测
 
-Windows 安装 Python 3.11 后，下载并解压[发布源码](https://github.com/Yuan-qingyang/mmWaveLab/releases/tag/v1.0.0)，双击 `start_windows.cmd`。首次启动在当前文件夹建立虚拟环境并联网安装依赖。也可以安装下载的 wheel 后运行 `mmwavelab --demo`。默认浅色，本地分析无需账号。
+Windows 安装 Python 3.11 后，下载并解压[发布源码](https://github.com/Yuan-qingyang/mmWaveLab/releases/tag/v1.1.0)，双击 `start_windows.cmd`。首次启动在当前文件夹建立虚拟环境并联网安装依赖。也可以安装下载的 wheel 后运行 `mmwavelab --demo`。默认浅色，本地分析无需账号。
 
 按 **Ctrl+L → 合成 ADC → 开始监测**。可观察两路算法输出、频谱、距离图和延迟。单击距离图选择 Bin。默认流程连续积累 10 秒后显示呼吸和心率谱峰估计。需要更改算法时关闭监测，编辑流程再打开。
 
 ![在线监测合成 ADC](docs/live.png)
 
-**版本范围**　1.0 桌面分析覆盖文件回放、流程编排、参考对齐、评估与报告。DCA1000 被动 UDP 接收属于实验功能，已做本机回环与合成测试。IWR1843、IWR6843 与采集卡的连续实机验收仍未完成。仅供研究。
+**版本范围**　1.1 桌面分析覆盖文件回放、流程编排、参考对齐、评估与报告。DCA1000 被动 UDP 接收属于实验功能，已做本机回环与合成测试。IWR1843、IWR6843 与采集卡的连续实机验收仍未完成。仅供研究。
 
 [采集配置和兼容表](docs/live.md) · [验证记录与升级说明](docs/roadmap.md) · [批量实验与报告](docs/evaluation.md)
+
+## 1.1 定位问题窗口
+
+- **查异常**　在 Ctrl+G 评估后按绝对误差降序查看最差时段，或筛选缺估计、缺参考、疑似呼吸谐波和超阈值窗口。表格可以浏览全部结果。导出筛选只写当前列表。
+- **看原始波形**　点全程图或双击表格行，工作台定位到相同窗口。再按 Ctrl+G 返回，保留筛选与选中行。
+- **对比两条算法**　目标与参考相同时，在双方共同有效的窗口上比较 MAE，结合偏差、绝对误差 P95 和覆盖率检查结果。
+- **批量评分**　用 `--reference-dir` 匹配同名速率 CSV，结果目录的 `summary.csv` 汇总各记录。参见[批处理配置与统计说明](docs/evaluation.md)。
 
 ## 浅色主题与滑窗评估
 
