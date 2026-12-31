@@ -6,6 +6,7 @@ from time import perf_counter
 import json
 import numpy as np
 from .adc import FrontEnd
+from . import theme
 from .plugins import SOURCES, EXPORTERS, filters
 from .theme import (
     Qt,
@@ -19,7 +20,6 @@ from .theme import (
     A,
     B,
     BLUE,
-    STYLE,
     icon,
     label,
     button,
@@ -99,9 +99,9 @@ class Studio(W.QWidget):
     def __init__(self, path=None):
         super().__init__()
         self.setObjectName("main")
-        self.setStyleSheet(STYLE)
+        self.setStyleSheet(theme.stylesheet())
         self.setWindowIcon(icon("wave", A, 32))
-        self.setWindowTitle("mmWaveLab 0.4   /   信号分析工作台")
+        self.setWindowTitle("mmWaveLab 0.5   /   信号分析工作台")
         self.resize(1490, 920)
         self.setMinimumSize(1100, 700)
         self.refs = [None, None]
@@ -155,6 +155,7 @@ class Studio(W.QWidget):
             ("Ctrl+E", self.export_data),
             ("Ctrl+I", self.open_adc),
             ("Ctrl+R", self.align),
+            ("Ctrl+G", self.assess),
             ("Space", self.toggle_play),
             ("Esc", self.escape),
         ]:
@@ -166,7 +167,7 @@ class Studio(W.QWidget):
         bar = panel("bar")
         root.addWidget(bar)
         row = layout(bar, True, (20, 10, 18, 10), 6)
-        logo = label("")
+        logo = self.logo = label("")
         logo.setPixmap(icon("wave", A, 32).pixmap(32, 32))
         row.addWidget(logo)
         row.addWidget(label("mmWaveLab", 20, INK, True))
@@ -182,13 +183,36 @@ class Studio(W.QWidget):
         self.redo_btn = button("redo", "重做  Ctrl+Y", slot=self.redo)
         row.addWidget(self.undo_btn)
         row.addWidget(self.redo_btn)
+        self.theme_btn = button("moon" if theme.light else "sun", "切换浅色 / 深色", slot=self.toggle_theme)
+        row.addWidget(self.theme_btn)
+        row.addWidget(button("trend", "滑窗评估  Ctrl+G", " 评估", self.assess, "solid", A))
         row.addWidget(button("branch", "复制选中支路并对比  Ctrl+D", " 对比", self.compare_branch))
         row.addWidget(button("list", "流程模板  Ctrl+P", " 模板", lambda: self.hub(0)))
         row.addWidget(button("grid", "插件中心  Ctrl+Shift+P", " 插件", lambda: self.hub(1)))
-        row.addWidget(button("spectrum", "导出当前两路信号", " 导出", self.export_data))
+        self.export_btn = button("spectrum", "导出当前两路信号", " 导出", self.export_data)
+        row.addWidget(self.export_btn)
         row.addSpacing(8)
-        row.addWidget(button("folder", "打开流程配置  Ctrl+O", " 打开流程", self.load))
-        row.addWidget(button("save", "保存流程与观测配置  Ctrl+S", " 保存流程", self.save, "solid", A))
+        row.addWidget(button("folder", "打开流程配置  Ctrl+O", slot=self.load))
+        row.addWidget(button("save", "保存流程与观测配置  Ctrl+S", " 保存", self.save, "solid", A))
+
+    def toggle_theme(self):
+        theme.light = not theme.light
+        theme.settings.setValue("theme", "light" if theme.light else "dark")
+        self.theme_btn.glyph = ("moon" if theme.light else "sun", DIM)
+        self.go.glyph = ("pause" if self.playing else "play", "#082b26")
+        for k, b in enumerate(self.tabs):
+            b.glyph = (["list", "graph", "monitor"][k], A if k == self.mode else DIM)
+        theme.refresh_theme(self)
+        self.setWindowIcon(icon("wave", A, 32))
+        self.logo.setPixmap(self.windowIcon().pixmap(32, 32))
+
+    def assess(self):
+        from .evaluation_ui import Evaluation
+
+        self.pause()
+        dialog = Evaluation(self)
+        dialog.exec()
+        dialog.deleteLater()
 
     def build_list(self):
         box = layout(self.left, margin=(1, 13, 1, 10), gap=7)
@@ -358,6 +382,7 @@ class Studio(W.QWidget):
 
     def resizeEvent(self, e):
         width = self.width()
+        self.export_btn.setText(" 导出" if width >= 1170 else "")
         self.quick.setVisible(self.height() >= 845)
         self.left.setFixedWidth(min(294, max(242, int(width * 0.2))))
         self.right.setFixedWidth(min(286, max(246, int(width * 0.195))))

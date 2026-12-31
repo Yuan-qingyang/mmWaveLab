@@ -8,7 +8,88 @@ except ImportError:
 
     Shortcut = W.QShortcut
 Qt, R, P = C.Qt, C.QRectF, C.QPointF
-Color, Pen, Painter = G.QColor, G.QPen, G.QPainter
+Pen, Painter = G.QPen, G.QPainter
+
+# The original dark colors also identify the corresponding light palette entries.
+LIGHT = {
+    "#0b1019": "#f1f5fa",
+    "#111925": "#ffffff",
+    "#263244": "#d6e0ec",
+    "#e8eff8": "#172d46",
+    "#9bacc1": "#4e647e",
+    "#71849d": "#607792",
+    "#3cdac3": "#00796f",
+    "#ff917c": "#c14c31",
+    "#7bb6ff": "#245fc2",
+    "#b29dfc": "#7345bf",
+    "#202c40": "#ffffff",
+    "#3d516b": "#c0d0df",
+    "#1a2636": "#f6f9fc",
+    "#304056": "#cfdae8",
+    "#afc0d5": "#38516e",
+    "#223249": "#eaf2fb",
+    "#435875": "#88a4c4",
+    "#183b40": "#dcf5ee",
+    "#246059": "#99d7ca",
+    "#54e3ce": "#006f64",
+    "#40dbc2": "#00796f",
+    "#072522": "#ffffff",
+    "#71efd8": "#006359",
+    "#53647a": "#8b9bb0",
+    "#172333": "#ffffff",
+    "#34455d": "#c7d5e5",
+    "#245056": "#d9f2ee",
+    "#254055": "#e4f4f2",
+    "#314258": "#dee6ef",
+    "#35475e": "#b1c2d4",
+    "#334259": "#d6e1ec",
+    "#39cbb6": "#179784",
+    "#bcfff4": "#00796f",
+    "#082b26": "#ffffff",
+    "#0d1521": "#f7faff",
+    "#243143": "#e2e9f1",
+    "#202c3c": "#e7edf4",
+    "#aec2de": "#66809e",
+    "#08111f": "#edf4ff",
+    "#1e313b": "#e1f6f1",
+    "#302830": "#fff0eb",
+    "#1e2d44": "#e9f1ff",
+    "#162130": "#f7f9fc",
+    "#586b83": "#9aafc4",
+    "#257469": "#098777",
+    "#354357": "#ccdae8",
+    "#9bf6e1": "#ffffff",
+    "#42556a": "#9aafc5",
+    "#0e1622": "#f7faff",
+    "#293749": "#cddceb",
+}
+settings = C.QSettings("mmWaveLab", "Desktop")
+light = settings.value("theme", "light") != "dark"
+
+
+def Color(value, *args):
+    if light and isinstance(value, str):
+        value = LIGHT.get(value, value)
+    return G.QColor(value, *args)
+
+
+def stylesheet():
+    if not light:
+        return STYLE
+    import re
+
+    return re.sub(r"#[a-f0-9]{6}", lambda m: LIGHT.get(m[0], m[0]), STYLE)
+
+
+def refresh_theme(root):
+    root.setStyleSheet(stylesheet())
+    for item in root.findChildren(W.QLabel):
+        if hasattr(item, "label_style"):
+            item.setStyleSheet(item.label_style % Color(item.label_color).name())
+    for item in root.findChildren(W.QPushButton):
+        if hasattr(item, "glyph"):
+            item.setIcon(icon(*item.glyph))
+    root.update()
 
 
 def mouse_pos(e):
@@ -49,8 +130,13 @@ QSlider::sub-page:horizontal {background:#39cbb6;border-radius:2px}
 QSlider::handle:horizontal {background:#bcfff4; width:12px; margin:-4px 0; border-radius:6px}
 QSplitter::handle {background:transparent}
 QDialog {background:#111925}
+QTableWidget {background:#111925;alternate-background-color:#162130; gridline-color:#263244; selection-background-color:#183b40; selection-color:#e8eff8; border:1px solid #263244}
+QHeaderView::section {background:#1a2636;color:#9bacc1;padding:6px;border:none}
+QComboBox QAbstractItemView,QMenu {selection-color:#e8eff8}
 """
 PATHS = {
+    "moon": "20 15 18 18 14 21 9 21 5 18 3 14 3 10 5 6 9 3 9 8 11 12 15 15 20 15",
+    "sun": "12 7 16 9 17 13 14 17 10 17 7 13 8 9 12 7;12 1 12 4;12 20 12 23;1 12 4 12;20 12 23 12;4 4 6 6;18 18 20 20;4 20 6 18;18 6 20 4",
     "list": "3 5 5 5;9 5 21 5;3 12 5 12;9 12 21 12;3 19 5 19;9 19 21 19",
     "graph": "2 8 8 8 8 16 2 16 2 8;16 3 22 3 22 9 16 9 16 3;16 15 22 15 22 21 16 21 16 15;8 12 12 12;12 6 12 18 16 18;12 6 16 6",
     "monitor": "2 4 22 4 22 18 2 18 2 4;12 18 12 21;8 21 16 21;5 11 8 11 10 8 13 14 15 11 19 11",
@@ -127,7 +213,9 @@ def label(s, size=13, color=INK, bold=False, mono=False):
     w = W.QLabel(s)
     w.setTextFormat(Qt.PlainText)
     family = "Consolas" if mono else "Microsoft YaHei UI"
-    w.setStyleSheet(f'font:{700 if bold else 400} {size}px "{family}";color:{color};')
+    w.label_style = f'font:{700 if bold else 400} {size}px "{family}";color:%s;'
+    w.label_color = color
+    w.setStyleSheet(w.label_style % Color(color).name())
     return w
 
 
@@ -135,6 +223,7 @@ def button(name="", hint="", title="", slot=None, style="flat", color=DIM):
     w = W.QPushButton(title)
     w.setObjectName(style)
     if name:
+        w.glyph = (name, color)
         w.setIcon(icon(name, color))
         w.setIconSize(C.QSize(17, 17))
     if not title:

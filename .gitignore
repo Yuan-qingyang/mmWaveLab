@@ -12,6 +12,7 @@
 !docs/*.md
 !docs/demo.png
 !docs/reference.png
+!docs/evaluation.png
 !examples/phase_difference.json
 !examples/gain.py
 !.github/workflows/test.yml

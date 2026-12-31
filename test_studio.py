@@ -45,6 +45,44 @@ class DesktopTests(unittest.TestCase):
         QTest.mouseRelease(widget, Qt.LeftButton, pos=end.toPoint())
         self.wait()
 
+    def test_theme_roundtrip(self):
+        from unittest.mock import patch
+        from mmwavelab import theme
+
+        w = self.w
+        original = theme.light
+        self.addCleanup(setattr, theme, "light", original)
+        before = w.snapshot()
+        with patch.object(theme, "settings") as settings:
+            for active in (not original, original):
+                w.theme_btn.click()
+                self.wait()
+                self.assertEqual(theme.light, active)
+                self.assertIn("#f1f5fa" if active else "#0b1019", w.styleSheet())
+                settings.setValue.assert_called_with("theme", "light" if active else "dark")
+                self.assertEqual(w.snapshot(), before)
+
+    def test_assessment_and_seek(self):
+        from mmwavelab.evaluation_ui import Evaluation
+
+        w = self.w
+        d = Evaluation(w)
+        d.start()
+        start = monotonic()
+        while d.job:
+            self.wait()
+            self.assertLess(monotonic() - start, 10)
+        self.assertEqual(len(d.rows), 24)
+        self.assertEqual(d.metrics[0][3].text(), "12/12")
+        d.jump(2, 0)
+        self.wait()
+        self.assertEqual(w.pos, 499)
+        self.assertEqual(w.window.currentText(), "20 s")
+        w.compare_branch()
+        self.wait()
+        d = Evaluation(w)
+        self.assertEqual([d.options[s.currentIndex()].kind for s in d.selectors], ["hr", "hr"])
+
     def test_reference_preview(self):
         from mmwavelab.reference_ui import Alignment
         from pathlib import Path
