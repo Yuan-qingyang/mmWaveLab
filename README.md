@@ -2,19 +2,36 @@
 
 一个用 Python、Qt 和可选 C++ 后端构建的毫米波雷达信号分析工作台。拖动算法节点，观察中间信号，把两条处理流程放在同一条时间轴上比较。
 
-**v1.1.0 · 桌面分析版**　[架构设计](docs/architecture.md) · [插件开发](docs/plugins.md) · [示例插件](examples/gain.py) · [MIT](LICENSE)
+**v1.2.0 · 桌面分析版**　[架构设计](docs/architecture.md) · [插件开发](docs/plugins.md) · [示例插件](examples/gain.py) · [MIT](LICENSE)
 
 ![浅色工作台与合成雷达信号](docs/demo.png)
 
+## 1.2 科研实验室
+
+用 **Ctrl+T** 打开。先用合成数据试一次「参数扫描 → 运行实验 → 定位优选」，再选择「归档实验」或「应用选中行」。应用后可用 Ctrl+Z 撤销。已有源码环境请运行 `python -m pip install -r requirements.txt` 更新 Matplotlib 和 PyWavelets。
+
+![使用合成信号扫描滤波器参数](docs/lab.png)
+
+| 工具 | 用途 |
+| --- | --- |
+| 参数扫描 | 对上游节点的任意两个参数或窗长做网格实验，按 MAE、RMSE 等指标绘制热力图 |
+| 消融实验 | 逐个旁路上游节点，在共同有效窗比较相对基线的误差变化 |
+| 距离单元 | 比较 20 个 Bin 的幅度、频带功率集中度和有参考时的速率误差 |
+| 时频分析 | STFT、Morlet 连续小波、主峰追踪和完整数值导出 |
+| 论文绘图 | 选择字体、图宽、曲线样式和频谱上限，输出 PDF、SVG 或 600 dpi PNG |
+| 实验管理 | 按需在本机保存流程、参数、版本、预览和派生结果，恢复配置或导出 JSON、CSV |
+
+[完整示例、统计口径和隐私说明](docs/lab.md)。选择参数后请使用独立记录复核。归档包含研究结果，只适合保存在私人环境。
+
 ## 启动与在线监测
 
-Windows 安装 Python 3.11 后，下载并解压[发布源码](https://github.com/Yuan-qingyang/mmWaveLab/releases/tag/v1.1.0)，双击 `start_windows.cmd`。首次启动在当前文件夹建立虚拟环境并联网安装依赖。也可以安装下载的 wheel 后运行 `mmwavelab --demo`。默认浅色，本地分析无需账号。
+Windows 安装 Python 3.11 后，下载并解压[发布源码](https://github.com/Yuan-qingyang/mmWaveLab/releases/tag/v1.2.0)，双击 `start_windows.cmd`。首次启动在当前文件夹建立虚拟环境并联网安装依赖。也可以安装下载的 wheel 后运行 `mmwavelab --demo`。默认浅色，本地分析无需账号。
 
 按 **Ctrl+L → 合成 ADC → 开始监测**。可观察两路算法输出、频谱、距离图和延迟。单击距离图选择 Bin。默认流程连续积累 10 秒后显示呼吸和心率谱峰估计。需要更改算法时关闭监测，编辑流程再打开。
 
 ![在线监测合成 ADC](docs/live.png)
 
-**版本范围**　1.1 桌面分析覆盖文件回放、流程编排、参考对齐、评估与报告。DCA1000 被动 UDP 接收属于实验功能，已做本机回环与合成测试。IWR1843、IWR6843 与采集卡的连续实机验收仍未完成。仅供研究。
+**版本范围**　1.2 桌面分析覆盖文件回放、流程编排、参考对齐、评估与报告。DCA1000 被动 UDP 接收属于实验功能，已做本机回环与合成测试。IWR1843、IWR6843 与采集卡的连续实机验收仍未完成。仅供研究。
 
 [采集配置和兼容表](docs/live.md) · [验证记录与升级说明](docs/roadmap.md) · [批量实验与报告](docs/evaluation.md)
 
@@ -57,6 +74,7 @@ Windows 安装 Python 3.11 后，下载并解压[发布源码](https://github.co
 
 | 快捷键 | 用法 |
 | --- | --- |
+| Ctrl+T | 科研实验室、绘图与实验管理 |
 | Ctrl+L | 打开合成 ADC 或被动 UDP 监测与分段录制 |
 | Ctrl+G | 评估当前 A/B 节点，导出逐窗结果 |
 | Ctrl+R | 选择并对齐参考通道 |

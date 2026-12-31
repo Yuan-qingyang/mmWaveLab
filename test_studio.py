@@ -45,6 +45,44 @@ class DesktopTests(unittest.TestCase):
         QTest.mouseRelease(widget, Qt.LeftButton, pos=end.toPoint())
         self.wait()
 
+    def test_lab_apply_and_restore(self):
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from mmwavelab.lab import Lab
+
+        w = self.w
+        with TemporaryDirectory() as tmp:
+            d = Lab(w, tmp)
+            d.setAttribute(Qt.WA_DontShowOnScreen)
+            d.show()
+            d.widgets["xs"].setText("0.7")
+            d.widgets["ys"].setText("3")
+            d.start()
+            start = monotonic()
+            while d.job:
+                self.wait()
+                self.assertLess(monotonic() - start, 30)
+            self.assertEqual(len(d.rows), 2, d.note.text())
+            with patch.object(W.QInputDialog, "getText", return_value=("example", True)):
+                d.archive()
+            d.choose_best()
+            self.assertTrue(d.apply_btn.isEnabled())
+            d.apply_row()
+            self.wait()
+            self.assertEqual(w.pipe.nodes[6].params["order"], 3)
+            w.undo()
+            self.wait()
+            self.assertEqual(w.pipe.nodes[6].params["order"], 4)
+            d.switch(5)
+            self.assertEqual(d.history.count(), 1)
+            d.restore()
+            self.assertEqual(d.val("xs"), "0.7")
+            self.assertEqual(d.val("ys"), "3")
+            self.assertTrue(d.format.isEnabled())
+            self.assertEqual(d.mode, 0)
+            self.assertFalse(d.data)
+            d.close()
+
     def test_live_start_stop(self):
         from mmwavelab.live_ui import Monitor
 

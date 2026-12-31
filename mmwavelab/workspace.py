@@ -43,7 +43,7 @@ class Studio(W.QWidget):
         self.setObjectName("main")
         self.setStyleSheet(theme.stylesheet())
         self.setWindowIcon(icon("wave", A, 32))
-        self.setWindowTitle("mmWaveLab 1.1   /   信号分析工作台")
+        self.setWindowTitle("mmWaveLab 1.2   /   信号分析工作台")
         self.resize(1490, 920)
         self.setMinimumSize(1100, 700)
         self.refs = [None, None]
@@ -98,6 +98,7 @@ class Studio(W.QWidget):
             ("Ctrl+I", self.open_adc),
             ("Ctrl+R", self.align),
             ("Ctrl+G", self.assess),
+            ("Ctrl+T", self.lab),
             ("Ctrl+L", self.monitor),
             ("Space", self.toggle_play),
             ("Esc", self.escape),
@@ -109,7 +110,7 @@ class Studio(W.QWidget):
     def header(self, root):
         bar = panel("bar")
         root.addWidget(bar)
-        row = layout(bar, True, (20, 10, 18, 10), 6)
+        row = layout(bar, True, (14, 10, 14, 10), 4)
         logo = self.logo = label("")
         logo.setPixmap(icon("wave", A, 32).pixmap(32, 32))
         row.addWidget(logo)
@@ -128,6 +129,8 @@ class Studio(W.QWidget):
         row.addWidget(self.redo_btn)
         self.theme_btn = button("moon" if theme.light else "sun", "切换浅色 / 深色", slot=self.toggle_theme)
         row.addWidget(self.theme_btn)
+        self.lab_btn = button("tune", "科研实验室  Ctrl+T", " 实验", self.lab, "solid", A)
+        row.addWidget(self.lab_btn)
         row.addWidget(button("trend", "滑窗评估  Ctrl+G", " 评估", self.assess, "solid", A))
         row.addWidget(button("branch", "复制选中支路并对比  Ctrl+D", " 对比", self.compare_branch))
         row.addWidget(button("list", "流程模板  Ctrl+P", " 模板", lambda: self.hub(0)))
@@ -154,6 +157,14 @@ class Studio(W.QWidget):
 
         self.pause()
         dialog = Monitor(self)
+        dialog.exec()
+        dialog.deleteLater()
+
+    def lab(self):
+        from .lab import Lab
+
+        self.pause()
+        dialog = Lab(self)
         dialog.exec()
         dialog.deleteLater()
 
@@ -334,7 +345,8 @@ class Studio(W.QWidget):
 
     def resizeEvent(self, e):
         width = self.width()
-        self.export_btn.setText(" 导出" if width >= 1170 else "")
+        self.export_btn.setText(" 导出" if width >= 1240 else "")
+        self.lab_btn.setText(" 实验" if width >= 1190 else "")
         self.quick.setVisible(self.height() >= 845)
         self.left.setFixedWidth(min(294, max(242, int(width * 0.2))))
         self.right.setFixedWidth(min(286, max(246, int(width * 0.195))))

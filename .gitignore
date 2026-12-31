@@ -7,6 +7,8 @@
 !studio.py
 !pyproject.toml
 !docs/live.png
+!docs/lab.png
+!stress_lab.py
 !examples/autocorrelation.py
 !mmwavelab/phase_difference.json
 !stress_stream.py
